@@ -37,6 +37,8 @@ For each recorded frame compute surface gap `distance(center_i, center_j) - radi
 - Polarization over moving living agents, alongside their count and survival fraction. Report a time curve and a fixed-window mean, not only the final frame. A single remaining moving agent has polarization 1 but does not demonstrate a healthy coordinated swarm.
 - Time to reunite after splitting around an obstacle: largest-component fraction recovers above a declared threshold and stays there for a declared interval.
 
+The first Free Boids pilot now uses a provisional formation definition in the [analysis guide](../analysis/README.md#formation-and-relative-close-approaches-analysis-version-4): connected fraction among **living** members, polarization and moving fraction sustained for 3 seconds. Survival remains a separate outcome; later coursework conclusions must justify or revise these thresholds. Relative close-approach curves use 0.5, 1 and 2 times the mean agent radius, not fixed centimetre cutoffs.
+
 ### Robustness and runtime
 
 Compare matched runs with/without wind or noise: deviation, contacts, task delay and recovery after leaving the affected zone. Keep seed and initial geometry comparable. These are robustness measures for this model.

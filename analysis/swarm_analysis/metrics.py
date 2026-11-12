@@ -35,14 +35,47 @@ def route_distances(points, route):
     return best
 
 
-def frame_metrics(frame, pair_limit=2_000_000, link_distance=1.0):
+PROXIMITY_MULTIPLIERS = (0.5, 1, 2)
+FORMATION_POLARIZATION = 0.8
+FORMATION_CONNECTED = 0.8
+FORMATION_SECONDS = 3.0
+
+
+def update_formation(group, row, interval):
+    if group["command"] != "flock" or interval != 1:
+        return
+    living = row["n"] * (1 - row["terminated"])
+    formed = (living >= 2 and row["polarization"] is not None
+              and row["polarization"] >= FORMATION_POLARIZATION
+              and row["largest_component_fraction"] is not None
+              and row["largest_component_fraction"] >= FORMATION_CONNECTED
+              and row["moving_vectors"] / living >= FORMATION_CONNECTED)
+    group["formation_start"] = (group["formation_start"] if group["formation_start"] is not None else row["time"]) if formed else None
+    if formed and group["time_to_formation"] is None and row["time"] - group["formation_start"] + 1e-9 >= FORMATION_SECONDS:
+        group["time_to_formation"] = row["time"]
+        group["survival_at_formation"] = living / row["n"]
+
+
+def frame_metrics(frame, pair_limit=2_000_000, link_distance=1.0, close_pairs=None):
     groups = {g["uid"]: g for g in frame["groups"]}
     live = [a for a in frame["agents"] if a["state"] != "terminated"]
     global_gap = None
+    relative_gap = None
+    counts = {factor: 0 if len(live) < 2 else None for factor in PROXIMITY_MULTIPLIERS}
     if 1 < len(live) and len(live) ** 2 <= pair_limit:
         p = np.array([a["position"] for a in live]); r = np.array([groups[a["group_uid"]]["config"]["body_radius"] for a in live])
         distances = np.linalg.norm(p[:, None] - p[None, :], axis=2) - r[:, None] - r[None, :]
         np.fill_diagonal(distances, np.inf); global_gap = float(distances.min())
+        i, j = np.triu_indices(len(live), 1)
+        scaled = distances[i, j] / ((r[i] + r[j]) / 2)
+        relative_gap = float(scaled.min())
+        for factor in PROXIMITY_MULTIPLIERS:
+            selected = np.flatnonzero(scaled <= factor)
+            counts[factor] = len(selected)
+            if close_pairs is not None:
+                close_pairs[factor] = {(live[i[k]]["uid"], live[j[k]]["uid"]) for k in selected}
+    elif close_pairs is not None:
+        close_pairs.update({factor: None if len(live)**2 > pair_limit else set() for factor in PROXIMITY_MULTIPLIERS})
     rows = []
     for uid, group in groups.items():
         agents = [a for a in frame["agents"] if a["group_uid"] == uid]
@@ -55,6 +88,9 @@ def frame_metrics(frame, pair_limit=2_000_000, link_distance=1.0):
                "target_distance": None, "inside_fraction": None, "route_error_median": None, "route_error_max": None, "corridor_excess_max": None,
                "component_count": None, "largest_component_fraction": None, "elongation": None, "route_inside_fraction": None,
                "component_link_distance_m": link_distance}
+        row["min_gap_in_mean_radii"] = relative_gap
+        for factor, value in counts.items():
+            row[f"close_pairs_le_{str(factor).replace('.', '_')}r"] = value
         if alive:
             p = np.array([a["position"] for a in alive]); v = np.array([a["velocity"] for a in alive])
             center = p.mean(axis=0); speed = np.linalg.norm(v, axis=1); moving = speed > 1e-9
@@ -91,7 +127,7 @@ def frame_metrics(frame, pair_limit=2_000_000, link_distance=1.0):
         reasons = {}
         for key, value in row.items():
             if value is not None: continue
-            if key == "min_body_gap":
+            if key == "min_body_gap" or key == "min_gap_in_mean_radii" or key.startswith("close_pairs_le_"):
                 reasons[key] = "pair_limit" if len(live)**2 > pair_limit else "fewer_than_two_living_agents"
             elif key in ("nearest_neighbor", "component_count", "largest_component_fraction"):
                 reasons[key] = "pair_limit" if len(alive)**2 > pair_limit else "fewer_than_two_living_agents"

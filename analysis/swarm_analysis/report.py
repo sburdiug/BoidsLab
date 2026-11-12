@@ -3,7 +3,7 @@ import json
 import statistics
 from pathlib import Path
 from .analyzer import write_json
-from .plots import alignment_figure
+from .plots import alignment_figure, rule_sweep_figure
 
 
 def report(path):
@@ -18,10 +18,10 @@ def report(path):
         run["warnings"] = validation.get("warnings", []) if run["valid"] else []
         runs.append(run)
         key = (run["case"], json.dumps({k: v for k, v in run["params"].items() if k != "seed"}, sort_keys=True),
-               run.get("analysis_settings", {}).get("component_radius_m", 1.0))
+               run.get("analysis_settings", {}).get("component_radius_m", 1.0), run.get("analysis_version", "unknown"))
         combinations.setdefault(key, []).append(run)
     aggregate = []
-    for (case, params, link_radius), items in combinations.items():
+    for (case, params, link_radius, analysis_version), items in combinations.items():
         values = []
         models = set()
         for item in items:
@@ -44,13 +44,17 @@ def report(path):
                     "time_to_50_arrived": group.get("time_to_50_arrived"), "time_to_100_arrived": group.get("time_to_100_arrived"),
                     "world_first_contact_time": result.get("first_contact_time"),
                     "world_agent_contacts": result["agent_contacts"], "world_obstacle_contacts": result["obstacle_contacts"]})
+                values[-1].update(time_to_formation=group.get("time_to_formation"),
+                    formation_reason=group.get("formation_reason", "not_available"),
+                    survival_at_formation=group.get("survival_at_formation"),
+                    **{f"proximity_episodes_{factor}": result.get("sampled_proximity_episodes", {}).get(str(factor)) for factor in (0.5, 1, 2)})
         if len(models) > 1:
             raise ValueError(f"Cannot aggregate different models for {case}: {sorted(models)}")
         for uid in sorted({v["group_uid"] for v in values}) or [None]:
             samples = [v for v in values if v["group_uid"] == uid]
             applicable = [v for v in samples if v["time_to_90_reason"] != "not_applicable"]
             completed = sum(v["time_to_90_arrived"] is not None for v in applicable)
-            item = {"case": case, "group_uid": uid, "model": next(iter(models), None), "parameters": json.loads(params), "component_radius_m": link_radius, "planned": len(items),
+            item = {"case": case, "group_uid": uid, "model": next(iter(models), None), "analysis_version": analysis_version, "parameters": json.loads(params), "component_radius_m": link_radius, "planned": len(items),
                 "valid": sum(i["valid"] for i in items), "failed": sum(not i["valid"] for i in items),
                 "applicable_valid": len(applicable), "completed": completed,
                 "conditional_completion_rate": completed / len(applicable) if applicable else None,
@@ -60,7 +64,7 @@ def report(path):
                 reached = sum(v[f"time_to_{percent}_arrived"] is not None for v in applicable)
                 item[f"completed_{percent}"] = reached
                 item[f"conditional_completion_rate_{percent}"] = reached / len(applicable) if applicable else None
-            for metric in ("polarization", "terminated", "spread", "minimum_sampled_world_body_gap", "time_to_50_arrived", "time_to_90_arrived", "time_to_100_arrived", "component_count", "largest_component_fraction", "elongation", "route_inside_fraction", "world_first_contact_time"):
+            for metric in ("polarization", "terminated", "spread", "minimum_sampled_world_body_gap", "time_to_50_arrived", "time_to_90_arrived", "time_to_100_arrived", "component_count", "largest_component_fraction", "elongation", "route_inside_fraction", "world_first_contact_time", "time_to_formation", "survival_at_formation", "proximity_episodes_0.5", "proximity_episodes_1", "proximity_episodes_2"):
                 observed = [v[metric] for v in samples if v[metric] is not None]
                 item[metric + "_mean"] = statistics.mean(observed) if observed else None
                 item[metric + "_sd"] = statistics.stdev(observed) if len(observed) > 1 else None
@@ -103,13 +107,26 @@ def report(path):
                 number(item["component_count_mean"]), number(item["largest_component_fraction_mean"]), number(item["elongation_mean"]),
                 number(item["route_inside_fraction_mean"]), number(item["world_first_contact_time_mean"]))
         lines.append("| " + " | ".join(cell(v) for v in vals) + " |")
+    lines += ["", "## Free-flock formation and sampled close approaches", "",
+        "Formation: polarization >= 0.8, largest component >= 80% of living agents, and >= 80% of living agents moving, sustained for 3 seconds. Survival is shown separately. Full-step traces are required. Close approaches use surface gap divided by the mean body radius of the pair; counts are sampled pair episodes, not continuous-time incidents or contact events.", "",
+        "| Case / group | Parameters | Formed / valid free-flock runs | Mean formation time (s) | Mean survival at formation | Sampled episodes <=0.5r | <=1r | <=2r |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    for item in aggregate:
+        samples = [v for v in item["seed_values"] if v["formation_reason"] != "not_applicable"]
+        vals = (f"{item['case']} / {item['group_uid']}", json.dumps(item["parameters"]),
+                f"{sum(v['time_to_formation'] is not None for v in samples)} / {len(samples)}",
+                number(item["time_to_formation_mean"]), number(item["survival_at_formation_mean"]),
+                *(number(item[f"proximity_episodes_{factor}_mean"]) for factor in (0.5, 1, 2)))
+        lines.append("| " + " | ".join(cell(v) for v in vals) + " |")
     lines += ["", "Individual seed values, polarization, sample SD and undefined reasons are in aggregate.json and each run's summary/CSV. No confidence intervals are inferred."]
     if alignment_figure(aggregate, path / "alignment.png"):
         lines += ["", "![Alignment sweep](alignment.png)"]
+    if rule_sweep_figure(aggregate, path / "rule_sweep.png"):
+        lines += ["", "![Rule-weight sweeps](rule_sweep.png)"]
     for run in runs:
         if run["valid"]:
             lines += ["", f"## {run['case']} — {run['params']}", ""]
             lines.extend(f"- Warning: {warning}" for warning in run["warnings"])
-            lines += ["", f"![Trajectories]({run['directory']}/plots/trajectory.png)", "", f"![Dynamics]({run['directory']}/plots/dynamics.png)", "", f"![Swarm shape]({run['directory']}/plots/cohesion.png)"]
+            lines += ["", f"![Trajectories]({run['directory']}/plots/trajectory.png)", "", f"![Dynamics]({run['directory']}/plots/dynamics.png)", "", f"![Swarm shape]({run['directory']}/plots/cohesion.png)", "", f"![Formation and proximity]({run['directory']}/plots/formation.png)"]
     lines += ["", "Arrived includes Hold and does not alone prove task success. Sampled distances cannot prove collision freedom. Rust process time includes startup and serialization; analysis and plotting are timed separately."]
     (path / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

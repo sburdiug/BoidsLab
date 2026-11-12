@@ -237,6 +237,21 @@ class ReliabilityTests(unittest.TestCase):
         self.assertEqual({row['component_radius_m'] for row in groups}, {1.0, 2.0})
         self.assertTrue(all(row['planned'] == 1 for row in groups))
 
+    def test_report_separates_analysis_versions(self):
+        first = self.fixture(steps=0)
+        with patch('swarm_analysis.analyzer.figures'): analyze(first)
+        second = self.path/'older'
+        second.mkdir()
+        for filename in ('metadata.json', 'summary.json', 'validation.json'):
+            (second/filename).write_bytes((first/filename).read_bytes())
+        meta = json.loads((second/'metadata.json').read_text())
+        meta['analysis_version'] = '3'
+        write_json(second/'metadata.json', meta)
+        report(self.path)
+        items = json.loads((self.path/'aggregate.json').read_text())
+        self.assertEqual({item['analysis_version'] for item in items}, {'3', '4'})
+        self.assertTrue(all(item['planned'] == 1 for item in items))
+
     def test_report_rejects_mixed_model_versions(self):
         first = self.fixture()
         with patch('swarm_analysis.analyzer.figures'): analyze(first)

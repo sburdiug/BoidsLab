@@ -28,6 +28,33 @@ def alignment_figure(aggregate, path):
     return True
 
 
+def rule_sweep_figure(aggregate, path):
+    rules = ("separation", "alignment", "cohesion")
+    if not any(item["case"] == f"{rule}_sweep" for item in aggregate for rule in rules):
+        return False
+    fig, axes = plt.subplots(1, 3, figsize=(12, 4), sharey=True)
+    for ax, rule in zip(axes, rules):
+        items = sorted((a for a in aggregate if a["case"] == f"{rule}_sweep"),
+                       key=lambda a: a["parameters"][rule])
+        for metric, color, label in (("polarization", "#3b82f6", "Direction agreement"),
+                                     ("largest_component_fraction", "#16a34a", "Living connected fraction"),
+                                     ("terminated", "#ef4444", "Terminated fraction")):
+            for item in items:
+                x = item["parameters"][rule]
+                ax.scatter([x for v in item["seed_values"] if v[metric] is not None],
+                           [v[metric] for v in item["seed_values"] if v[metric] is not None],
+                           color=color, alpha=.25, s=18)
+            ax.plot([a["parameters"][rule] for a in items],
+                    [a[f"{metric}_mean"] for a in items], marker="o", color=color, label=label)
+        ax.set(xlabel=f"{rule.title()} weight", title=f"{rule.title()} sweep", ylim=(0, 1.05))
+        ax.grid(alpha=.2)
+    axes[0].set_ylabel("Final fraction / polarization")
+    axes[-1].legend(fontsize=7)
+    fig.suptitle("Points: seeds; lines: means (three seeds per setting)")
+    fig.tight_layout(); fig.savefig(path, dpi=140); plt.close(fig)
+    return True
+
+
 def figures(frames, rows, directory):
     directory = Path(directory); directory.mkdir(exist_ok=True)
     fig, ax = plt.subplots(figsize=(8, 7)); last = frames[-1]
@@ -92,3 +119,22 @@ def figures(frames, rows, directory):
     title = f"Swarm geometry (link distance {rows[-1]['component_link_distance_m']:g} m)" if rows else "Swarm geometry"
     fig.suptitle(title)
     fig.tight_layout(); fig.savefig(directory/"cohesion.png", dpi=140); plt.close(fig)
+    fig, axes = plt.subplots(4, 1, figsize=(9, 11), sharex=True)
+    for uid in groups:
+        data = [r for r in rows if r["group_uid"] == uid]
+        t = [r["time"] for r in data]
+        for ax, key in zip(axes[:2], ("polarization", "largest_component_fraction")):
+            ax.plot(t, [r[key] if r[key] is not None else math.nan for r in data], label=f"G{uid}")
+        axes[2].plot(t, [1 - r["terminated"] for r in data], label=f"G{uid}")
+    world_rows = [r for r in rows if r["group_uid"] == next(iter(groups))] if groups else []
+    for factor in (0.5, 1, 2):
+        key = f"close_pairs_le_{str(factor).replace('.', '_')}r"
+        axes[3].plot([r["time"] for r in world_rows],
+                     [r[key] if r[key] is not None else math.nan for r in world_rows], label=f"gap <= {factor}r")
+    axes[0].axhline(.8, color="gray", linestyle="--")
+    axes[1].axhline(.8, color="gray", linestyle="--")
+    for ax, title in zip(axes, ("Moving-agent polarization", "Largest living component fraction", "Survival fraction", "World close pairs (sampled)")):
+        ax.set_ylabel(title); ax.grid(alpha=.2)
+        if ax.get_legend_handles_labels()[0]: ax.legend(fontsize=7)
+    axes[-1].set_xlabel("Time (s)")
+    fig.tight_layout(); fig.savefig(directory/"formation.png", dpi=140); plt.close(fig)

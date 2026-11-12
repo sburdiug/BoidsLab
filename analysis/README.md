@@ -11,6 +11,7 @@ python -m pip install -e .
 python -m unittest discover -s tests
 python -m swarm_analysis run experiments/smoke.json --binary ../target/release/simulation.exe --output ../work/analysis/smoke --timeout 60
 python -m swarm_analysis run experiments/first_experiments.json --binary ../target/release/simulation.exe --output ../work/analysis/first --timeout 60
+python -m swarm_analysis run experiments/formation_rules.json --binary ../target/release/simulation.exe --output ../work/analysis/formation-rules --timeout 120
 ```
 
 Choose a new output directory on each run: existing folders are not overwritten. The Rust executable must be built before running; the tool never rebuilds it automatically. On other operating systems use the appropriate executable name. Open `report.md` from the suite folder. Each run keeps `metadata.json`, raw `stdout.json`, `stderr.txt`, `trace.jsonl`, validation, metrics CSV, summary and plots. `aggregate.json` holds per-seed values and summary statistics. A preset can be included in a manifest as a `scene` path relative to the manifest; its contents are copied before running.
@@ -60,6 +61,18 @@ Analysis version 3 adds a geometric connectivity graph for each group of living 
 `elongation` is the square root of the ratio of principal covariance eigenvalues for living positions; 1 is equally spread along both axes. It is undefined for fewer than two living agents or zero/negligible transverse spread, with a reason in the CSV. This is a geometric snapshot, not a physical formation or a route-relative width. `route_inside_fraction` is the fraction of living agents within the radius of any route segment. It is undefined outside route commands or with no survivors; it measures proximity, not correct waypoint progression and may be misleading at self-intersections. The `cohesion.png` figure shows these quantities through sampled time. The report includes mean first world contact time only among runs where a contact occurred, alongside counts in the seed data.
 
 Arrival threshold times are first attainments, not proof that the swarm stayed assembled. The report includes counts at all three thresholds, applicable valid trials and the seed-level timings; deaths remain in the original-population denominator. Non-arrival commands are not applicable. See the [gather investigation](../docs/arrival-investigation.md) for a reproducible example of why these distinctions matter.
+
+## Formation and relative close approaches (analysis version 4)
+
+`formation_rules.json` studies the first two coursework questions: emergence from random disk positions and headings, and the separate effects of separation, alignment and cohesion. It has a fixed 20-agent scene, three matched seeds, a 60-second horizon and one changed weight at a time. These are exploratory pilot runs, not an optimal-parameter search. Its new `formation.png` plot displays the two formation signals and close-pair counts.
+
+For Free Boids, `time_to_formation` is the end of the first 3-second interval during which moving-agent polarization is at least 0.8, the largest geometric component contains at least 80% of **living** group members, and at least 80% of living members move. At least two living agents are required. A failed intermediate frame resets the interval. `survival_at_formation` separately records the fraction of the original group still alive. Formations are undefined for non-flock commands or sparse traces (`--trace-every > 1`), and a missing result at the horizon is not a zero-second formation. The link distance is the recorded `component_radius_m`; hold it fixed for comparisons. These thresholds are provisional operational definitions, not biological or engineering standards.
+
+Close-approach thresholds are dimensionless: `(center distance - radius_i - radius_j) / ((radius_i + radius_j) / 2) <= 0.5, 1, 2`. For equal 0.10 m radii these correspond to surface gaps of 0.05, 0.10 and 0.20 m; if radii differ the mean of the two radii is used. Per-frame `close_pairs_le_*r` counts living UID pairs across the entire world. `sampled_proximity_episodes` counts a pair once when it first enters a threshold and again only after an observed exit and re-entry. These are sampled episodes: between-frame excursions can be missed, and sparse traces can split or join episodes incorrectly. Swept contact events remain the collision evidence. Pair-limit omissions are null with a warning. World counts repeat on group CSV rows; do not sum those rows across groups.
+
+### Українською
+
+Час формування визначається за узгодженістю напрямків і найбільшою зв'язною групою серед **живих** агентів протягом 3 секунд; виживання показується окремо. Пороги 0,8 і 3 с — попередні робочі визначення. Небезпечні зближення вимірюються через зазор між тілами, поділений на середній радіус пари, з порогами 0,5, 1 і 2. На графіку видно кількість близьких пар; епізоди рахуються за збереженими кадрами й можуть пропускати події між ними. Фізичні зіткнення визначаються окремими подіями.
 
 ## Українська вижимка: нові показники
 

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "name": "formation_rules",
+  "cases": [
+    {
+      "name": "baseline",
+      "grid": {"seed": [7, 42, 99]},
+      "args": ["--steps", "600", "--dt", "0.1", "--group", "0", "0", "20", "3", "${seed}", "boids", "--body-radius", "0.1", "--neighbor-radius", "1", "--separation-radius", "0.3", "--speed", "1", "--separation-weight", "10", "--alignment-weight", "1", "--cohesion-weight", "3"]
+    },
+    {
+      "name": "separation_sweep",
+      "grid": {"seed": [7, 42, 99], "separation": [0, 5, 20]},
+      "args": ["--steps", "600", "--dt", "0.1", "--group", "0", "0", "20", "3", "${seed}", "boids", "--body-radius", "0.1", "--neighbor-radius", "1", "--separation-radius", "0.3", "--speed", "1", "--separation-weight", "${separation}", "--alignment-weight", "1", "--cohesion-weight", "3"]
+    },
+    {
+      "name": "alignment_sweep",
+      "grid": {"seed": [7, 42, 99], "alignment": [0, 3]},
+      "args": ["--steps", "600", "--dt", "0.1", "--group", "0", "0", "20", "3", "${seed}", "boids", "--body-radius", "0.1", "--neighbor-radius", "1", "--separation-radius", "0.3", "--speed", "1", "--separation-weight", "10", "--alignment-weight", "${alignment}", "--cohesion-weight", "3"]
+    },
+    {
+      "name": "cohesion_sweep",
+      "grid": {"seed": [7, 42, 99], "cohesion": [0, 1, 6]},
+      "args": ["--steps", "600", "--dt", "0.1", "--group", "0", "0", "20", "3", "${seed}", "boids", "--body-radius", "0.1", "--neighbor-radius", "1", "--separation-radius", "0.3", "--speed", "1", "--separation-weight", "10", "--alignment-weight", "1", "--cohesion-weight", "${cohesion}"]
+    }
+  ]
+}
