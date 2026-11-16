@@ -14,7 +14,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from swarm_analysis.metrics import connected_components, frame_metrics, update_formation
+from swarm_analysis.metrics import (
+    FORMATION_CONNECTED, FORMATION_POLARIZATION, FORMATION_SECONDS,
+    connected_components, frame_metrics, update_formation,
+)
 from swarm_analysis.reader import iter_run, strict_json
 
 
@@ -26,7 +29,11 @@ TURN = 0.1
 LINK = 1.0
 THRESHOLDS = (70, 80, 90)
 SEEDS = (7, 42, 99, 123, 2026, 31415)
+FORMATION_SEEDS = (101, 223, 271, 619, 777, 941, 1777, 3037, 4096, 8191, 16180, 65521)
+SNAPSHOT_SECONDS = (0, 1, 3, 5, 6, 60)
+SNAPSHOT_STEPS = {round(t / DT) for t in SNAPSHOT_SECONDS}
 PROFILES = ((20, 3, 0.25), (20, 3, 1), (20, 1, 1))
+REFERENCE = (80, 3, 3, 0.1, 20, 3, 1)
 DENSE_VIEWS = (1, 2, 3, 4)
 DENSE_SPEEDS = (0.1, 0.15, 0.25, 0.5, 1, 2)
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +57,11 @@ def view_speed_cases():
         yield Case(100, 20, view, 0.5, *weights, seed)
 
 
+def formation_cases():
+    for speed, seed in itertools.product((REFERENCE[3], 0.15), FORMATION_SEEDS):
+        yield Case(*REFERENCE[:3], speed, *REFERENCE[4:], seed)
+
+
 def adjacency(positions, radius):
     points = np.asarray(positions).reshape(-1, 2)
     links = np.linalg.norm(points[:, None] - points[None, :], axis=2) <= radius
@@ -57,7 +69,7 @@ def adjacency(positions, radius):
     return links
 
 
-def trial(case, binary, output):
+def trial(case, binary, output, capture=False):
     config = {"dt": DT, "body_radius": BODY, "separation_radius": SEPARATION, "turn_response": TURN,
               "neighbor_radius": case.view_m, "speed": case.speed_m_s,
               "separation_weight": case.separation, "alignment_weight": case.alignment,
@@ -71,14 +83,16 @@ def trial(case, binary, output):
         with (folder / "stdout.json").open("wb") as stdout:
             subprocess.run([str(binary), *args, "--trace", str(folder / "trace.jsonl")],
                            stdout=stdout, check=True, timeout=120)
-        return measure(case, config, folder)
+        return measure(case, config, folder, capture)
 
 
-def measure(case, config, folder):
+def measure(case, config, folder, capture):
     formation = {threshold: {"command": "flock", "formation_start": None, "time_to_formation": None}
                  for threshold in THRESHOLDS}
     best_aligned_component = 0
     peak_polarization = 0.0
+    curve = []
+    snapshots = []
     for frame in iter_run(folder, expected_steps=STEPS, trace_every=1):
         if frame["steps"] == 0:
             (group,) = frame["groups"]
@@ -100,10 +114,16 @@ def measure(case, config, folder):
         polarization = row["polarization"]
         if polarization is not None:
             peak_polarization = max(peak_polarization, polarization)
-            if polarization >= 0.8 and row["moving_vectors"] >= 0.8 * living:
+            if polarization >= FORMATION_POLARIZATION and row["moving_vectors"] >= FORMATION_CONNECTED * living:
                 best_aligned_component = max(best_aligned_component, largest)
         for threshold, state in formation.items():
             update_formation(state, row, 1, initial_fraction=threshold / 100)
+        if capture:
+            curve.append({"time_s": round(frame["time"], 9), "survivors": living, "largest_component": largest,
+                          "polarization": polarization, "components": row["component_count"] or 0,
+                          "moving_vectors": row["moving_vectors"]})
+            if frame["steps"] in SNAPSHOT_STEPS:
+                snapshots.append(frame["agents"])
 
     raw = strict_json((folder / "stdout.json").read_text(encoding="utf-8"))
     result = {**case._asdict(), "initial_with_neighbors": seen, "initial_view_component": view_component,
@@ -113,17 +133,22 @@ def measure(case, config, folder):
     for threshold, state in formation.items():
         time = state["time_to_formation"]
         result[f"formed_{threshold}_s"] = None if time is None else round(time, 9)
-    return result, initial
+    if capture:
+        start = formation[80]["formation_start"]
+        result["formed_80_at_end"] = int(start is not None and frame["time"] - start + 1e-9 >= FORMATION_SECONDS)
+    return result, initial, curve, snapshots
 
 
-def run_cases(cases, binary, output):
+def run_cases(cases, binary, output, capture=False):
     cases = list(cases)
     assert cases and len(cases) == len(set(cases))
     starts = {}
     rows = []
+    traces = {}
     with ProcessPoolExecutor(max_workers=min(10, len(cases))) as pool:
-        for count, (row, initial) in enumerate(
-                pool.map(trial, cases, itertools.repeat(binary), itertools.repeat(output)), 1):
+        for count, (row, initial, curve, snapshots) in enumerate(
+                pool.map(trial, cases, itertools.repeat(binary), itertools.repeat(output),
+                         itertools.repeat(capture)), 1):
             key = (row["agents"], row["spawn_m"], row["seed"])
             previous = starts.setdefault(key, initial)
             assert [(uid, p) for uid, p, _ in initial] == [(uid, p) for uid, p, _ in previous], key
@@ -134,9 +159,11 @@ def run_cases(cases, binary, output):
             times = [float("inf") if row[f"formed_{t}_s"] is None else row[f"formed_{t}_s"] for t in THRESHOLDS]
             assert times == sorted(times), row
             rows.append(row)
+            if capture:
+                traces[cases[count - 1]] = (curve, snapshots)
             if count % 36 == 0 or count == len(cases):
                 print(f"{count}/{len(cases)} validated trials", flush=True)
-    return rows
+    return rows, traces
 
 
 def write_csv(path, rows):
@@ -176,22 +203,91 @@ def view_speed_figure(path, rows):
     plt.close(fig)
 
 
+def formation_figures(output, rows, traces):
+    import matplotlib.pyplot as plt
+
+    reference = [r for r in rows if r["speed_m_s"] == REFERENCE[3]]
+    successes = [r for r in reference if r["formed_80_s"] is not None]
+    failures = [r for r in reference if r["formed_80_s"] is None]
+    if not failures:
+        failures = [r for r in rows if r["formed_80_s"] is None]
+    assert successes and failures, "The formation comparison needs a success and a failure."
+    success_time = median(r["formed_80_s"] for r in successes)
+    failure_peak = median(r["peak_aligned_component"] for r in failures)
+    examples = (min(successes, key=lambda r: abs(r["formed_80_s"] - success_time)),
+                min(failures, key=lambda r: abs(r["peak_aligned_component"] - failure_peak)))
+    curve_rows = []
+    fig, axes = plt.subplots(2, 1, figsize=(9, 6), sharex=True, layout="constrained")
+    for ax, result in zip(axes, examples):
+        case = Case(*(result[key] for key in Case._fields))
+        curve, _ = traces[case]
+        curve_rows.extend({"seed": case.seed, "speed_m_s": case.speed_m_s, **row} for row in curve)
+        time = [r["time_s"] for r in curve]
+        for key, label, color in (("survivors", "Частка живих", "#2563a3"),
+                                  ("largest_component", "Найбільша компонента", "#007d72"),
+                                  ("polarization", "Поляризація", "#a64c18")):
+            ax.plot(time, [r[key] if key == "polarization" else r[key] / case.agents for r in curve],
+                    label=label, color=color, lw=1.65, ls="--" if key == "survivors" else "-",
+                    zorder=3 if key == "survivors" else 2)
+        ax.axhline(0.8, color="#71717a", ls=":", lw=1)
+        form_time = result["formed_80_s"]
+        if form_time is not None:
+            ax.axvspan(form_time - FORMATION_SECONDS, form_time, color="#007d72", alpha=0.12)
+        speed = str(case.speed_m_s).replace(".", ",")
+        ax.set(title=f"Seed {case.seed} · {speed} м/с", ylim=(0, 1.035), xlim=(0, STEPS * DT))
+        ax.grid(alpha=0.16)
+    axes[0].legend(loc="lower right", ncol=3, fontsize=8)
+    axes[-1].set_xlabel("Час, с")
+    fig.savefig(output / "coursework-formation-process.png", dpi=165)
+    plt.close(fig)
+
+    fig, axes = plt.subplots(2, 6, figsize=(13, 5), layout="constrained")
+    for row_axes, result in zip(axes, examples):
+        case = Case(*(result[key] for key in Case._fields))
+        _, snapshots = traces[case]
+        points = np.asarray([a["position"] for agents in snapshots for a in agents])
+        lo, hi = points.min(axis=0) - 0.3, points.max(axis=0) + 0.3
+        for i, (ax, agents, t) in enumerate(zip(row_axes, snapshots, SNAPSHOT_SECONDS)):
+            live = np.array([a["position"] for a in agents if a["state"] != "terminated"]).reshape(-1, 2)
+            dead = np.array([a["position"] for a in agents if a["state"] == "terminated"]).reshape(-1, 2)
+            components = sorted(connected_components(adjacency(live, LINK)), key=len, reverse=True)
+            for j, component in enumerate(components):
+                color = ("#007d72", "#b75a22")[j] if j < 2 else "#a3a3a3"
+                ax.scatter(*live[component].T, s=8, color=color)
+            ax.scatter(*dead.T, s=9, color="#737373", marker="x", linewidths=0.65)
+            ax.set(title=f"{t} с", xlim=(lo[0], hi[0]), ylim=(lo[1], hi[1]), aspect="equal")
+            ax.tick_params(labelsize=7, labelleft=i == 0)
+            if i == 0:
+                ax.set_ylabel(f"Seed {case.seed} · y, м")
+            ax.set_xlabel("x, м", fontsize=8)
+    fig.savefig(output / "coursework-formation-snapshots.png", dpi=165)
+    plt.close(fig)
+    write_csv(output / "formation-examples.csv", curve_rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("study", choices=("view-speed",))
+    parser.add_argument("study", choices=("view-speed", "formation"))
     parser.add_argument("--binary", type=Path,
                         default=ROOT / "target" / "release" / ("simulation.exe" if os.name == "nt" else "simulation"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--seed", type=int, choices=SEEDS, help="Reproduce the matched slice for a single seed.")
+    parser.add_argument("--seed", type=int, help="Reproduce the matched view-speed slice for a single seed.")
     args = parser.parse_args()
+    if args.seed is not None and (args.study != "view-speed" or args.seed not in SEEDS):
+        parser.error(f"--seed requires view-speed and one of {SEEDS}")
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
-    cases = [case for case in view_speed_cases() if args.seed is None or case.seed == args.seed]
+    capture = args.study == "formation"
+    cases = formation_cases() if capture else (case for case in view_speed_cases()
+                                              if args.seed is None or case.seed == args.seed)
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
-    rows = run_cases(cases, binary, args.output)
+    rows, traces = run_cases(cases, binary, args.output, capture)
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash, "Simulator changed during the run."
-    write_csv(args.output / "view-speed.csv", rows)
-    view_speed_figure(args.output / "coursework-view-speed.png", rows)
+    write_csv(args.output / f"{args.study}.csv", rows)
+    if capture:
+        formation_figures(args.output, rows, traces)
+    else:
+        view_speed_figure(args.output / "coursework-view-speed.png", rows)
     (args.output / "binary-sha256.txt").write_text(binary_hash + "\n", encoding="ascii")
 
 
