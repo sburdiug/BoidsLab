@@ -41,19 +41,40 @@ FORMATION_CONNECTED = 0.8
 FORMATION_SECONDS = 3.0
 
 
-def update_formation(group, row, interval):
+def update_formation(group, row, interval, *, initial_fraction=None):
+    """Track sustained flocking, optionally requiring a share of the initial population."""
     if group["command"] != "flock" or interval != 1:
         return
-    living = row["n"] * (1 - row["terminated"])
+    living = round(row["n"] * (1 - row["terminated"]))
+    connected = row["largest_component_fraction"]
+    required = FORMATION_CONNECTED
+    if connected is not None and initial_fraction is not None:
+        connected = round(living * connected) / row["n"]
+        required = initial_fraction
     formed = (living >= 2 and row["polarization"] is not None
               and row["polarization"] >= FORMATION_POLARIZATION
-              and row["largest_component_fraction"] is not None
-              and row["largest_component_fraction"] >= FORMATION_CONNECTED
+              and connected is not None and connected >= required
               and row["moving_vectors"] / living >= FORMATION_CONNECTED)
     group["formation_start"] = (group["formation_start"] if group["formation_start"] is not None else row["time"]) if formed else None
     if formed and group["time_to_formation"] is None and row["time"] - group["formation_start"] + 1e-9 >= FORMATION_SECONDS:
         group["time_to_formation"] = row["time"]
         group["survival_at_formation"] = living / row["n"]
+
+
+def connected_components(adjacency):
+    unseen = set(range(len(adjacency)))
+    components = []
+    while unseen:
+        stack = [unseen.pop()]
+        members = []
+        while stack:
+            current = stack.pop()
+            members.append(current)
+            linked = unseen.intersection(np.flatnonzero(adjacency[current]))
+            unseen.difference_update(linked)
+            stack.extend(linked)
+        components.append(members)
+    return components
 
 
 def frame_metrics(frame, pair_limit=2_000_000, link_distance=1.0, close_pairs=None):
@@ -99,18 +120,8 @@ def frame_metrics(frame, pair_limit=2_000_000, link_distance=1.0, close_pairs=No
             if len(p) > 1 and len(p)**2 <= pair_limit:
                 d = np.linalg.norm(p[:, None] - p[None, :], axis=2); np.fill_diagonal(d, np.inf)
                 row["nearest_neighbor"] = float(np.median(d.min(axis=1)))
-                adjacency = d <= link_distance
-                unseen = set(range(len(p)))
-                sizes = []
-                while unseen:
-                    stack = [unseen.pop()]
-                    size = 0
-                    while stack:
-                        current = stack.pop(); size += 1
-                        linked = unseen.intersection(np.flatnonzero(adjacency[current]))
-                        unseen.difference_update(linked); stack.extend(linked)
-                    sizes.append(size)
-                row.update(component_count=len(sizes), largest_component_fraction=max(sizes)/len(p))
+                components = connected_components(d <= link_distance)
+                row.update(component_count=len(components), largest_component_fraction=max(map(len, components))/len(p))
             elif len(p) == 1:
                 row.update(component_count=1, largest_component_fraction=1.0)
             if len(p) >= 2:

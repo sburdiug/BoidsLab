@@ -35,6 +35,16 @@ class MetricsTests(unittest.TestCase):
         update_formation(sparse, dict(row, time=3), 5)
         self.assertIsNone(sparse["time_to_formation"])
 
+    def test_initial_population_thresholds_use_the_number_in_the_component(self):
+        row = {"n": 100, "terminated": .3, "polarization": .9,
+               "largest_component_fraction": 1.0, "moving_vectors": 70}
+        for threshold, connected, expected in ((.8, 1, None), (.7, 1, 3), (.7, 69/70, None)):
+            group = {"command": "flock", "formation_start": None, "time_to_formation": None}
+            for time in range(4):
+                update_formation(group, dict(row, time=time, largest_component_fraction=connected),
+                                 1, initial_fraction=threshold)
+            self.assertEqual(group["time_to_formation"], expected)
+
     def test_components_elongation_and_route_occupancy(self):
         group = {"uid": 0, "config": {"body_radius": .1},
                  "command": {"type": "route", "points": [[0, 0], [5, 0]], "radius": .5}}
