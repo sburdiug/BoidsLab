@@ -8,7 +8,7 @@ import os
 import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from statistics import median
+from statistics import mean, median
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
@@ -36,6 +36,7 @@ PROFILES = ((20, 3, 0.25), (20, 3, 1), (20, 1, 1))
 REFERENCE = (80, 3, 3, 0.1, 20, 3, 1)
 DENSE_VIEWS = (1, 2, 3, 4)
 DENSE_SPEEDS = (0.1, 0.15, 0.25, 0.5, 1, 2)
+RULE_WEIGHTS = ((0, 5, 10, 20), (0, 1, 3), (0, 1, 3, 6))
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -60,6 +61,14 @@ def view_speed_cases():
 def formation_cases():
     for speed, seed in itertools.product((REFERENCE[3], 0.15), FORMATION_SEEDS):
         yield Case(*REFERENCE[:3], speed, *REFERENCE[4:], seed)
+
+
+def rule_cases():
+    for (view, speed), weights, seed in itertools.product(
+            ((4, 1), REFERENCE[2:4]), itertools.product(*RULE_WEIGHTS), SEEDS):
+        yield Case(*REFERENCE[:2], view, speed, *weights, seed)
+    for weights, seed in itertools.product(((20, 3, 1), (0, 3, 1), (20, 0, 1), (20, 3, 0)), FORMATION_SEEDS):
+        yield Case(*REFERENCE[:4], *weights, seed)
 
 
 def adjacency(positions, radius):
@@ -265,29 +274,64 @@ def formation_figures(output, rows, traces):
     write_csv(output / "formation-examples.csv", curve_rows)
 
 
+def rules_figure(path, rows):
+    import matplotlib.pyplot as plt
+
+    separations, alignments, cohesions = RULE_WEIGHTS
+    grid = {key: [] for key in itertools.product(*RULE_WEIGHTS)}
+    for row in rows:
+        if row["view_m"] == REFERENCE[2] and row["speed_m_s"] == REFERENCE[3] and row["seed"] in SEEDS:
+            grid[row["separation"], row["alignment"], row["cohesion"]].append(row)
+    assert all(len(cell) == len(SEEDS) for cell in grid.values())
+    fig, axes = plt.subplots(2, 4, figsize=(12.5, 5.5), sharex=True, sharey=True, layout="constrained")
+    for top, bottom, separation in zip(*axes, separations):
+        cells = [[grid[separation, a, c] for c in cohesions] for a in alignments]
+        successes = [[sum(r["formed_80_s"] is not None for r in cell) for cell in line] for line in cells]
+        largest = [[mean(r["largest_component"] / r["agents"] for r in cell) for cell in line] for line in cells]
+        rate_image = top.imshow(np.array(successes) / len(SEEDS), vmin=0, vmax=1, origin="lower", cmap="YlGnBu")
+        size_image = bottom.imshow(largest, vmin=0, vmax=1, origin="lower", cmap="YlGnBu")
+        for y, (hits, fractions) in enumerate(zip(successes, largest)):
+            for x, (count, fraction) in enumerate(zip(hits, fractions)):
+                top.text(x, y, f"{count}/{len(SEEDS)}", ha="center", va="center",
+                         color="white" if count / len(SEEDS) > 0.6 else "#172530", fontsize=9)
+                bottom.text(x, y, f"{fraction:.0%}", ha="center", va="center",
+                            color="white" if fraction > 0.6 else "#172530", fontsize=9)
+        top.set_title(f"Розділення {separation}")
+        bottom.set(xticks=range(len(cohesions)), xticklabels=cohesions, xlabel="Згуртування",
+                   yticks=range(len(alignments)), yticklabels=alignments)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("Вирівнювання")
+    fig.colorbar(rate_image, ax=axes[0], label="Частка сформованих роїв", shrink=0.86)
+    fig.colorbar(size_image, ax=axes[1], label="Компонента на 60 с", shrink=0.86)
+    fig.savefig(path, dpi=165)
+    plt.close(fig)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("study", choices=("view-speed", "formation"))
+    parser.add_argument("study", choices=("view-speed", "formation", "rules"))
     parser.add_argument("--binary", type=Path,
                         default=ROOT / "target" / "release" / ("simulation.exe" if os.name == "nt" else "simulation"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--seed", type=int, help="Reproduce the matched view-speed slice for a single seed.")
+    parser.add_argument("--seed", type=int, help="Reproduce the matched slice for a single seed.")
     args = parser.parse_args()
-    if args.seed is not None and (args.study != "view-speed" or args.seed not in SEEDS):
-        parser.error(f"--seed requires view-speed and one of {SEEDS}")
+    if args.seed is not None and (args.study == "formation" or args.seed not in SEEDS):
+        parser.error(f"--seed requires view-speed or rules and one of {SEEDS}")
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
     capture = args.study == "formation"
-    cases = formation_cases() if capture else (case for case in view_speed_cases()
-                                              if args.seed is None or case.seed == args.seed)
+    cases = {"view-speed": view_speed_cases, "formation": formation_cases, "rules": rule_cases}
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
-    rows, traces = run_cases(cases, binary, args.output, capture)
+    rows, traces = run_cases((case for case in cases[args.study]()
+                              if args.seed is None or case.seed == args.seed), binary, args.output, capture)
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash, "Simulator changed during the run."
     write_csv(args.output / f"{args.study}.csv", rows)
     if capture:
         formation_figures(args.output, rows, traces)
-    else:
+    elif args.study == "view-speed":
         view_speed_figure(args.output / "coursework-view-speed.png", rows)
+    elif args.seed is None:
+        rules_figure(args.output / "coursework-rules.png", rows)
     (args.output / "binary-sha256.txt").write_text(binary_hash + "\n", encoding="ascii")
 
 
