@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import itertools
+import math
 import os
 import subprocess
 from concurrent.futures import ProcessPoolExecutor
@@ -15,7 +16,7 @@ from typing import NamedTuple
 import numpy as np
 
 from swarm_analysis.metrics import (
-    FORMATION_CONNECTED, FORMATION_POLARIZATION, FORMATION_SECONDS,
+    FORMATION_CONNECTED, FORMATION_POLARIZATION, FORMATION_SECONDS, PROXIMITY_MULTIPLIERS,
     connected_components, frame_metrics, update_formation,
 )
 from swarm_analysis.reader import iter_run, strict_json
@@ -37,6 +38,7 @@ REFERENCE = (80, 3, 3, 0.1, 20, 3, 1)
 DENSE_VIEWS = (1, 2, 3, 4)
 DENSE_SPEEDS = (0.1, 0.15, 0.25, 0.5, 1, 2)
 RULE_WEIGHTS = ((0, 5, 10, 20), (0, 1, 3), (0, 1, 3, 6))
+POPULATIONS = (10, 20, 40, 80, 120)
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -71,6 +73,13 @@ def rule_cases():
         yield Case(*REFERENCE[:4], *weights, seed)
 
 
+def density_cases():
+    for n in POPULATIONS:
+        radii = dict.fromkeys((3, 3 * math.sqrt(n / 20)))
+        for radius, seed in itertools.product(radii, FORMATION_SEEDS):
+            yield Case(n, radius, *REFERENCE[2:], seed)
+
+
 def adjacency(positions, radius):
     points = np.asarray(positions).reshape(-1, 2)
     links = np.linalg.norm(points[:, None] - points[None, :], axis=2) <= radius
@@ -78,7 +87,7 @@ def adjacency(positions, radius):
     return links
 
 
-def trial(case, binary, output, capture=False):
+def trial(case, binary, output, capture=False, proximity=False):
     config = {"dt": DT, "body_radius": BODY, "separation_radius": SEPARATION, "turn_response": TURN,
               "neighbor_radius": case.view_m, "speed": case.speed_m_s,
               "separation_weight": case.separation, "alignment_weight": case.alignment,
@@ -92,16 +101,18 @@ def trial(case, binary, output, capture=False):
         with (folder / "stdout.json").open("wb") as stdout:
             subprocess.run([str(binary), *args, "--trace", str(folder / "trace.jsonl")],
                            stdout=stdout, check=True, timeout=120)
-        return measure(case, config, folder, capture)
+        return measure(case, config, folder, capture, proximity)
 
 
-def measure(case, config, folder, capture):
+def measure(case, config, folder, capture, proximity):
     formation = {threshold: {"command": "flock", "formation_start": None, "time_to_formation": None}
                  for threshold in THRESHOLDS}
     best_aligned_component = 0
     peak_polarization = 0.0
     curve = []
     snapshots = []
+    previous_pairs = {factor: set() for factor in PROXIMITY_MULTIPLIERS}
+    episodes = dict.fromkeys(PROXIMITY_MULTIPLIERS, 0)
     for frame in iter_run(folder, expected_steps=STEPS, trace_every=1):
         if frame["steps"] == 0:
             (group,) = frame["groups"]
@@ -117,7 +128,13 @@ def measure(case, config, folder, capture):
             seen = int(links.any(axis=1).sum())
             view_component = max(map(len, connected_components(links)))
 
-        (row,) = frame_metrics(frame, link_distance=LINK)
+        close_pairs = {} if proximity else None
+        (row,) = frame_metrics(frame, link_distance=LINK, close_pairs=close_pairs)
+        if close_pairs is not None:
+            for factor, pairs in close_pairs.items():
+                assert pairs is not None, f"Proximity pair limit exceeded: {case}"
+                episodes[factor] += len(pairs - previous_pairs[factor])
+            previous_pairs = close_pairs
         living = case.agents - frame["terminated"]
         largest = round(living * (row["largest_component_fraction"] or 0))
         polarization = row["polarization"]
@@ -145,10 +162,12 @@ def measure(case, config, folder, capture):
     if capture:
         start = formation[80]["formation_start"]
         result["formed_80_at_end"] = int(start is not None and frame["time"] - start + 1e-9 >= FORMATION_SECONDS)
+    if proximity:
+        result.update({f"episodes_{factor:g}r": count for factor, count in episodes.items()})
     return result, initial, curve, snapshots
 
 
-def run_cases(cases, binary, output, capture=False):
+def run_cases(cases, binary, output, capture=False, proximity=False):
     cases = list(cases)
     assert cases and len(cases) == len(set(cases))
     starts = {}
@@ -157,7 +176,7 @@ def run_cases(cases, binary, output, capture=False):
     with ProcessPoolExecutor(max_workers=min(10, len(cases))) as pool:
         for count, (row, initial, curve, snapshots) in enumerate(
                 pool.map(trial, cases, itertools.repeat(binary), itertools.repeat(output),
-                         itertools.repeat(capture)), 1):
+                         itertools.repeat(capture), itertools.repeat(proximity)), 1):
             key = (row["agents"], row["spawn_m"], row["seed"])
             previous = starts.setdefault(key, initial)
             assert [(uid, p) for uid, p, _ in initial] == [(uid, p) for uid, p, _ in previous], key
@@ -307,31 +326,63 @@ def rules_figure(path, rows):
     plt.close(fig)
 
 
+def density_figure(path, rows):
+    import matplotlib.pyplot as plt
+
+    grids = {
+        "Радіус 3 м": [[r for r in rows if r["agents"] == n and r["spawn_m"] == 3] for n in POPULATIONS],
+        "Густина 0,707 агента/м²": [
+            [r for r in rows if r["agents"] == n and r["spawn_m"] == 3 * math.sqrt(n / 20)] for n in POPULATIONS],
+    }
+    assert all(len(cell) == len(FORMATION_SEEDS) for grid in grids.values() for cell in grid)
+    panels = (("survivors", "Вижили на 60 с, %", 100),
+              ("largest_component", "Найбільша компонента на 60 с, %", 100),
+              ("contacts", "Контакти на початкового агента", 1),
+              *((f"episodes_{factor:g}r", f"Зближення ≤ {factor:g}r на агента".replace(".", ","), 1)
+                for factor in PROXIMITY_MULTIPLIERS))
+    fig, axes = plt.subplots(2, 3, figsize=(12, 6.2), sharex=True, layout="constrained")
+    for ax, (key, title, scale) in zip(axes.flat, panels):
+        for (label, grid), color, marker in zip(grids.items(), ("#006d66", "#a64c18"), ("o", "s")):
+            values = [mean(r[key] / r["agents"] for r in cell) * scale for cell in grid]
+            ax.plot(POPULATIONS, values, color=color, marker=marker, label=label, lw=1.8)
+        ax.set(title=title, ylim=(0, 105) if scale == 100 else (0, None), xticks=POPULATIONS)
+        ax.grid(axis="y", alpha=0.2)
+    for ax in axes[-1]:
+        ax.set_xlabel("Початкова чисельність")
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=2)
+    fig.savefig(path, dpi=165)
+    plt.close(fig)
+
+
 def main():
+    cases = {"view-speed": view_speed_cases, "formation": formation_cases, "rules": rule_cases,
+             "density": density_cases}
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("study", choices=("view-speed", "formation", "rules"))
+    parser.add_argument("study", choices=cases)
     parser.add_argument("--binary", type=Path,
                         default=ROOT / "target" / "release" / ("simulation.exe" if os.name == "nt" else "simulation"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, help="Reproduce the matched slice for a single seed.")
     args = parser.parse_args()
-    if args.seed is not None and (args.study == "formation" or args.seed not in SEEDS):
+    if args.seed is not None and (args.study not in ("view-speed", "rules") or args.seed not in SEEDS):
         parser.error(f"--seed requires view-speed or rules and one of {SEEDS}")
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
     capture = args.study == "formation"
-    cases = {"view-speed": view_speed_cases, "formation": formation_cases, "rules": rule_cases}
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     rows, traces = run_cases((case for case in cases[args.study]()
-                              if args.seed is None or case.seed == args.seed), binary, args.output, capture)
+                              if args.seed is None or case.seed == args.seed), binary, args.output,
+                             capture, proximity=args.study == "density")
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash, "Simulator changed during the run."
     write_csv(args.output / f"{args.study}.csv", rows)
     if capture:
         formation_figures(args.output, rows, traces)
     elif args.study == "view-speed":
         view_speed_figure(args.output / "coursework-view-speed.png", rows)
-    elif args.seed is None:
+    elif args.study == "rules" and args.seed is None:
         rules_figure(args.output / "coursework-rules.png", rows)
+    elif args.study == "density":
+        density_figure(args.output / "coursework-density.png", rows)
     (args.output / "binary-sha256.txt").write_text(binary_hash + "\n", encoding="ascii")
 
 
