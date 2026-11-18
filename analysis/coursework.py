@@ -60,6 +60,7 @@ class Case(NamedTuple):
     separation_radius_m: float | None = None
     scaled_link_m: float | None = None
     horizon_s: int | None = None
+    dt_s: float | None = None
 
 
 def view_speed_cases():
@@ -101,6 +102,13 @@ def formation_cases():
         yield Case(*REFERENCE[:3], speed, *REFERENCE[4:], seed)
 
 
+def time_step_cases():
+    for (spawn, view, speed, horizon), dt, seed in itertools.product(
+            ((3, 3, 0.1, 60), (3, 3, 0.15, 60), (30, 15, 1, 180)),
+            (0.1, 0.05, 0.025), SEEDS[:3]):
+        yield Case(80, spawn, view, speed, *REFERENCE[4:], seed, horizon_s=horizon, dt_s=dt)
+
+
 def rule_cases():
     for (view, speed), weights, seed in itertools.product(
             ((4, 1), REFERENCE[2:4]), itertools.product(*RULE_WEIGHTS), SEEDS):
@@ -139,14 +147,15 @@ def adjacency(positions, radius):
 
 def trial(case, binary, output, capture=False, proximity=False, compare_living=False):
     separation_radius = SEPARATION if case.separation_radius_m is None else case.separation_radius_m
-    config = {"dt": DT, "body_radius": BODY, "separation_radius": separation_radius, "turn_response": TURN,
+    dt = DT if case.dt_s is None else case.dt_s
+    config = {"dt": dt, "body_radius": BODY, "separation_radius": separation_radius, "turn_response": TURN,
               "neighbor_radius": case.view_m, "speed": case.speed_m_s,
               "separation_weight": case.separation, "alignment_weight": case.alignment,
               "cohesion_weight": case.cohesion}
     flags = [value for key, number in config.items() if key != "dt"
              for value in ("--" + key.replace("_", "-"), str(number))]
-    steps = STEPS if case.horizon_s is None else round(case.horizon_s / DT)
-    args = ["--steps", str(steps), "--dt", str(DT), "--group", "0", "0",
+    steps = round((case.horizon_s or STEPS * DT) / dt)
+    args = ["--steps", str(steps), "--dt", str(dt), "--group", "0", "0",
             str(case.agents), str(case.spawn_m), str(case.seed), "boids", *flags]
     with TemporaryDirectory(dir=output) as directory:
         folder = Path(directory)
@@ -168,6 +177,7 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
     previous_pairs = {factor: set() for factor in PROXIMITY_MULTIPLIERS}
     episodes = dict.fromkeys(PROXIMITY_MULTIPLIERS, 0)
     checkpoints = {}
+    checkpoint_steps = LONG_CHECKPOINT_STEPS if case.horizon_s == LONG_CHECKPOINTS[-1] else {}
     for frame in iter_run(folder, expected_steps=steps, trace_every=1):
         if frame["steps"] == 0:
             (group,) = frame["groups"]
@@ -199,8 +209,8 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
                 best_aligned_component = max(best_aligned_component, largest)
         for threshold, state in formation.items():
             update_formation(state, row, 1, initial_fraction=threshold / 100)
-        if case.horizon_s is not None and frame["steps"] in LONG_CHECKPOINT_STEPS:
-            time = LONG_CHECKPOINT_STEPS[frame["steps"]]
+        if frame["steps"] in checkpoint_steps:
+            time = checkpoint_steps[frame["steps"]]
             start = formation[80]["formation_start"]
             checkpoints[f"survivors_{time}_s"] = living
             checkpoints[f"largest_component_{time}_s"] = largest
@@ -227,7 +237,7 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
         time = state["time_to_formation"]
         result[f"formed_{threshold}_s"] = None if time is None else round(time, 9)
     if case.horizon_s is not None:
-        assert len(checkpoints) == 3 * len(LONG_CHECKPOINTS), case
+        assert len(checkpoints) == 3 * len(checkpoint_steps), case
         result.update(checkpoints)
     if capture:
         start = formation[80]["formation_start"]
@@ -551,7 +561,8 @@ def main():
     cases = {"view-speed": view_speed_cases, "view-speed-profiles": view_speed_profile_cases,
              "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
              "formation": formation_cases, "rules": rule_cases,
-             "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases}
+             "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
+             "time-step": time_step_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
                    "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)
