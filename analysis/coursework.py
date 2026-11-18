@@ -246,6 +246,9 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
     if case.horizon_s is not None:
         assert len(checkpoints) == 3 * len(checkpoint_steps), case
         result.update(checkpoints)
+    if checkpoint_steps:
+        time = result["formed_80_s"]
+        result["formed_80_t_star"] = None if time is None else time * case.speed_m_s / case.spawn_m
     if capture:
         start = formation[80]["formation_start"]
         result["formed_80_at_end"] = int(start is not None and frame["time"] - start + 1e-9 >= FORMATION_SECONDS)
