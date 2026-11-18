@@ -62,6 +62,7 @@ class Case(NamedTuple):
     horizon_s: int | None = None
     dt_s: float | None = None
     link_m: float | None = None
+    snapshots_s: tuple | None = None
 
 
 def view_speed_cases():
@@ -101,6 +102,15 @@ def formation_time_cases():
 def formation_cases():
     for speed, seed in itertools.product((REFERENCE[3], 0.15), FORMATION_SEEDS):
         yield Case(*REFERENCE[:3], speed, *REFERENCE[4:], seed)
+
+
+def story_cases():
+    for spawn, view, speed, seed, horizon, times in (
+            (3, 0.5, 0.1, 99, 60, (0, 3, 6, 60)),
+            (3, 1.5, 0.1, 99, 60, (0, 3, 11.2, 60)),
+            (30, 15, 1, 42, 300, (0, 60, 94.3, 300)),
+            (3, 3, 0.15, 619, 60, (0, 1, 5.4, 60))):
+        yield Case(80, spawn, view, speed, *REFERENCE[4:], seed, horizon_s=horizon, snapshots_s=times)
 
 
 def time_step_cases():
@@ -185,6 +195,8 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
     episodes = dict.fromkeys(PROXIMITY_MULTIPLIERS, 0)
     checkpoints = {}
     checkpoint_steps = LONG_CHECKPOINT_STEPS if case.horizon_s == LONG_CHECKPOINTS[-1] else {}
+    snapshot_steps = (SNAPSHOT_STEPS if case.snapshots_s is None
+                      else {round(t / config["dt"]) for t in case.snapshots_s})
     for frame in iter_run(folder, expected_steps=steps, trace_every=1):
         if frame["steps"] == 0:
             (group,) = frame["groups"]
@@ -231,11 +243,12 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
             curve.append({"time_s": round(frame["time"], 9), "survivors": living, "largest_component": largest,
                           "polarization": polarization, "components": row["component_count"] or 0,
                           "moving_vectors": row["moving_vectors"]})
-            if frame["steps"] in SNAPSHOT_STEPS:
+            if frame["steps"] in snapshot_steps:
                 snapshots.append(frame["agents"])
 
     raw = strict_json((folder / "stdout.json").read_text(encoding="utf-8"))
-    parameters = {key: value for key, value in case._asdict().items() if value is not None}
+    parameters = {key: value for key, value in case._asdict().items()
+                  if value is not None and key != "snapshots_s"}
     result = {**parameters, "initial_with_neighbors": seen, "initial_view_component": view_component,
               "peak_polarization": peak_polarization, "peak_aligned_component": best_aligned_component,
               "survivors": living, "largest_component": largest, "polarization": polarization,
@@ -312,7 +325,8 @@ def run_cases(cases, binary, output, capture=False, proximity=False, compare_liv
 
 def write_csv(path, rows):
     with path.open("w", encoding="utf-8", newline="") as target:
-        writer = csv.DictWriter(target, fieldnames=rows[0].keys(), lineterminator="\n")
+        fields = dict.fromkeys(key for row in rows for key in row)
+        writer = csv.DictWriter(target, fieldnames=fields, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -353,6 +367,75 @@ def view_formation_figure(path, traces):
                 ax.set_xlabel("x, м")
     fig.savefig(path, dpi=165)
     plt.close(fig)
+
+
+def draw_story_frame(ax, agents, limits, time, sample):
+    live = [a for a in agents if a["state"] != "terminated"]
+    positions = np.array([a["position"] for a in live]).reshape(-1, 2)
+    dead = np.array([a["position"] for a in agents if a["state"] == "terminated"]).reshape(-1, 2)
+    components = sorted(connected_components(adjacency(positions, LINK)), key=len, reverse=True)
+    largest = len(components[0]) if components else 0
+    assert (len(live), largest) == (sample["survivors"], sample["largest_component"])
+    ax.scatter(*dead.T, marker="x", color="#8a9097", s=9, linewidths=.6)
+    for i, members in enumerate(components):
+        color = ("#007d72", "#b75a22", "#5865af")[i] if i < 3 else "#a2a8b1"
+        points = positions[members]
+        velocity = np.array([live[j]["velocity"] for j in members])
+        headings = velocity / np.maximum(np.linalg.norm(velocity, axis=1, keepdims=True), 1e-12)
+        ax.quiver(*points.T, *headings.T, color=color, angles="xy", scale_units="width",
+                  scale=24, width=.008)
+    ax.set(xlim=limits[0], ylim=limits[1], aspect="equal", xlabel="x, м",
+           title=f"{time:g} с · живі {len(live)}, група {largest}".replace(".", ","))
+    ax.title.set_fontsize(9)
+
+
+def story_limits(snapshots):
+    points = np.array([a["position"] for frame in snapshots for a in frame])
+    lo, hi = points.min(axis=0), points.max(axis=0)
+    margin = max(.3, .05 * max(hi - lo))
+    return [(a - margin, b + margin) for a, b in zip(lo, hi)]
+
+
+def draw_story_curves(ax, case, curve, times):
+    for key, label, color, linestyle in (
+            ("survivors", "Живі", "#2563a3", "--"),
+            ("largest_component", "Найбільша компонента", "#007d72", "-"),
+            ("polarization", "Поляризація", "#a64c18", "-")):
+        ax.plot([r["time_s"] for r in curve],
+                [r[key] if key == "polarization" else r[key] / case.agents for r in curve],
+                label=label, color=color, ls=linestyle, lw=1.4)
+    for time in times:
+        ax.axvline(time, color="#767a80", lw=.7, ls=":")
+    ax.set(xlabel="Час, с", ylim=(0, 1.04))
+    ax.grid(axis="y", alpha=.18)
+
+
+def story_figures(output, traces):
+    import matplotlib.pyplot as plt
+
+    for number, (case, (curve, snapshots)) in enumerate(traces.items(), 1):
+        times = case.snapshots_s
+        assert len(snapshots) == len(times)
+        fig = plt.figure(figsize=(9, 5), layout="constrained")
+        grid = fig.add_gridspec(2, 4, height_ratios=(1.8, 1))
+        limits = story_limits(snapshots)
+        by_time = {r["time_s"]: r for r in curve}
+        for j, (time, agents) in enumerate(zip(times, snapshots)):
+            ax = fig.add_subplot(grid[0, j])
+            draw_story_frame(ax, agents, limits, time, by_time[time])
+            if j == 0:
+                ax.set_ylabel("y, м")
+        early, full = fig.add_subplot(grid[1, 0]), fig.add_subplot(grid[1, 1:])
+        for ax, end in ((early, times[1] if times[1] > 10 else 12), (full, case.horizon_s)):
+            draw_story_curves(ax, case, curve, times)
+            ax.set_xlim(0, end)
+        early.set_title("Початок", fontsize=9)
+        fig.legend(*full.get_legend_handles_labels(), loc="outside lower center", ncol=3, fontsize=8)
+        title = (f"Seed {case.seed} · старт {case.spawn_m:g} м · огляд {case.view_m:g} м · "
+                 f"{case.speed_m_s:g} м/с")
+        fig.suptitle(title.replace(".", ","), fontsize=12)
+        fig.savefig(output / f"coursework-story-{number}.png", dpi=180)
+        plt.close(fig)
 
 
 def scale_figure(path, rows):
@@ -625,7 +708,7 @@ def main():
              "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
              "formation": formation_cases, "rules": rule_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
-             "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases}
+             "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases, "stories": story_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
                    "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)
@@ -639,7 +722,7 @@ def main():
         parser.error(f"--seed {args.seed} is unavailable for {args.study}")
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
-    capture = args.study in ("formation", "view-formation")
+    capture = args.study in ("formation", "view-formation", "stories")
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     rows, traces = run_cases((case for case in cases[args.study]()
                               if args.seed is None or case.seed == args.seed), binary, args.output,
@@ -651,6 +734,8 @@ def main():
         formation_figures(args.output, rows, traces)
     elif args.study == "view-formation":
         view_formation_figure(args.output / "coursework-view-formation.png", traces)
+    elif args.study == "stories":
+        story_figures(args.output, traces)
     elif args.study == "scale":
         scale_figure(args.output / "coursework-scale.png", rows)
     elif args.study == "formation-time":
