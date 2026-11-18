@@ -14,6 +14,8 @@ The project lets you build scenes, control multiple groups and study how their b
 - Set directed interactions between groups and record physical contacts, including when groups ignore one another.
 - Run headless scenarios with a fixed seed and analyze recorded positions and events in Python.
 
+The coursework report covers the mathematical model, experiments, and reproduction commands in Ukrainian. [Coursework report](docs/coursework.uk.md)
+
 ## Getting started
 
 Install the [Rust toolchain](https://www.rust-lang.org/tools/install) with Cargo. The viewer is an optional Cargo feature. The analysis workflow additionally requires Python 3.11 or newer, NumPy and Matplotlib; installation instructions are below.
