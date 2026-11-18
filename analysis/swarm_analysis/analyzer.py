@@ -9,7 +9,7 @@ from .metrics import (frame_metrics, arrival_thresholds, PROXIMITY_MULTIPLIERS,
                       FORMATION_POLARIZATION, FORMATION_CONNECTED, FORMATION_SECONDS, update_formation)
 from .plots import figures
 
-ANALYSIS_VERSION = "4"
+ANALYSIS_VERSION = "5"
 
 
 def write_json(path, data):
@@ -116,6 +116,16 @@ def analyze(path, expected_steps=None, component_radius=None):
                 "not_applicable" if group["command"] != "flock" else
                 "sparse_trace" if interval > 1 else
                 "pair_limit" if group["formation_unavailable"] else "not_reached_by_horizon")
+            duration = group.pop("formation_previous_time", None)
+            total = group.pop("condition_total_s", None)
+            longest = group.pop("condition_longest_s", None)
+            available = duration is not None and not group["formation_unavailable"]
+            condition_start = group["formation_start"]
+            group["condition_longest_s"] = longest if available else None
+            group["condition_time_fraction"] = total / duration if available and duration > 0 else None
+            group["formed_at_end"] = (condition_start is not None
+                                      and duration - condition_start + 1e-9 >= FORMATION_SECONDS
+                                      if available else None)
             del group["formation_start"]
             del group["formation_unavailable"]
         for fraction in (.5, .9, 1.0):

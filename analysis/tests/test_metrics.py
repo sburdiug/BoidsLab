@@ -45,6 +45,16 @@ class MetricsTests(unittest.TestCase):
                                  1, initial_fraction=threshold)
             self.assertEqual(group["time_to_formation"], expected)
 
+    def test_formation_duration_covers_left_intervals_and_resets_after_breakup(self):
+        group = {"command": "flock", "formation_start": None, "time_to_formation": None}
+        row = {"n": 10, "terminated": 0, "largest_component_fraction": 1, "moving_vectors": 10}
+        for time in range(8):
+            update_formation(group, dict(row, time=time, polarization=0 if time == 2 else 1),
+                             1, initial_fraction=.8)
+        self.assertEqual(group["time_to_formation"], 6)
+        self.assertEqual(group["condition_longest_s"], 4)
+        self.assertEqual(group["condition_total_s"], 6)
+
     def test_components_elongation_and_route_occupancy(self):
         group = {"uid": 0, "config": {"body_radius": .1},
                  "command": {"type": "route", "points": [[0, 0], [5, 0]], "radius": .5}}

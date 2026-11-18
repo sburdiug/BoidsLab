@@ -249,7 +249,7 @@ class ReliabilityTests(unittest.TestCase):
         write_json(second/'metadata.json', meta)
         report(self.path)
         items = json.loads((self.path/'aggregate.json').read_text())
-        self.assertEqual({item['analysis_version'] for item in items}, {'3', '4'})
+        self.assertEqual({item['analysis_version'] for item in items}, {'3', '5'})
         self.assertTrue(all(item['planned'] == 1 for item in items))
 
     def test_report_rejects_mixed_model_versions(self):

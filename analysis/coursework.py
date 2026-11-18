@@ -61,6 +61,7 @@ class Case(NamedTuple):
     scaled_link_m: float | None = None
     horizon_s: int | None = None
     dt_s: float | None = None
+    link_m: float | None = None
 
 
 def view_speed_cases():
@@ -107,6 +108,12 @@ def time_step_cases():
             ((3, 3, 0.1, 60), (3, 3, 0.15, 60), (30, 15, 1, 180)),
             (0.1, 0.05, 0.025), SEEDS[:3]):
         yield Case(80, spawn, view, speed, *REFERENCE[4:], seed, horizon_s=horizon, dt_s=dt)
+
+
+def link_sensitivity_cases():
+    for (spawn, view, speed), link, seed in itertools.product(
+            ((3, 3, 0.1), (30, 15, 1)), (0.5, 1, 2), SEEDS[:3]):
+        yield Case(80, spawn, view, speed, *REFERENCE[4:], seed, horizon_s=180, link_m=link)
 
 
 def rule_cases():
@@ -194,7 +201,7 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
             view_component = max(map(len, connected_components(links)))
 
         close_pairs = {} if proximity else None
-        (row,) = frame_metrics(frame, link_distance=LINK, close_pairs=close_pairs)
+        (row,) = frame_metrics(frame, link_distance=case.link_m or LINK, close_pairs=close_pairs)
         if close_pairs is not None:
             for factor, pairs in close_pairs.items():
                 assert pairs is not None, f"Proximity pair limit exceeded: {case}"
@@ -242,6 +249,14 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
     if capture:
         start = formation[80]["formation_start"]
         result["formed_80_at_end"] = int(start is not None and frame["time"] - start + 1e-9 >= FORMATION_SECONDS)
+    if case.link_m is not None:
+        state = formation[80]
+        start = state["formation_start"]
+        result.update(largest_component_initial_fraction=row["largest_component_initial_fraction"],
+                      largest_component_living_fraction=row["largest_component_fraction"],
+                      condition_longest_s=round(state["condition_longest_s"], 9),
+                      condition_time_fraction=state["condition_total_s"] / frame["time"],
+                      formed_80_at_end=int(start is not None and frame["time"] - start + 1e-9 >= FORMATION_SECONDS))
     if proximity:
         result.update({f"episodes_{factor:g}r": count for factor, count in episodes.items()})
     if case.scaled_link_m is not None:
@@ -562,7 +577,7 @@ def main():
              "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
              "formation": formation_cases, "rules": rule_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
-             "time-step": time_step_cases}
+             "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
                    "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)

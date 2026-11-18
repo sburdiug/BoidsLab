@@ -55,7 +55,16 @@ def update_formation(group, row, interval, *, initial_fraction=None):
               and row["polarization"] >= FORMATION_POLARIZATION
               and connected is not None and connected >= required
               and row["moving_vectors"] / living >= FORMATION_CONNECTED)
-    group["formation_start"] = (group["formation_start"] if group["formation_start"] is not None else row["time"]) if formed else None
+    start = group["formation_start"]
+    previous_time = group.get("formation_previous_time")
+    if start is not None and previous_time is not None:
+        # Attribute each interval to its left sampled state, including the interval before a breakup.
+        group["condition_total_s"] += row["time"] - previous_time
+        group["condition_longest_s"] = max(group["condition_longest_s"], row["time"] - start)
+    group.setdefault("condition_total_s", 0.0)
+    group.setdefault("condition_longest_s", 0.0)
+    group["formation_previous_time"] = row["time"]
+    group["formation_start"] = (start if start is not None else row["time"]) if formed else None
     if formed and group["time_to_formation"] is None and row["time"] - group["formation_start"] + 1e-9 >= FORMATION_SECONDS:
         group["time_to_formation"] = row["time"]
         group["survival_at_formation"] = living / row["n"]
@@ -135,12 +144,17 @@ def frame_metrics(frame, pair_limit=2_000_000, link_distance=1.0, close_pairs=No
             if command["type"] == "route":
                 dist = route_distances(p, command["points"])
                 row.update(route_error_median=float(np.median(dist)), route_error_max=float(dist.max()), corridor_excess_max=float(np.maximum(0, dist-command["radius"]).max()), route_inside_fraction=float(np.mean(dist <= command["radius"])))
+        connected = row["largest_component_fraction"]
+        row["largest_component_initial_fraction"] = (
+            (0.0 if not alive else round(len(alive) * connected) / n)
+            if n and (not alive or connected is not None) else None
+        )
         reasons = {}
         for key, value in row.items():
             if value is not None: continue
             if key == "min_body_gap" or key == "min_gap_in_mean_radii" or key.startswith("close_pairs_le_"):
                 reasons[key] = "pair_limit" if len(live)**2 > pair_limit else "fewer_than_two_living_agents"
-            elif key in ("nearest_neighbor", "component_count", "largest_component_fraction"):
+            elif key in ("nearest_neighbor", "component_count", "largest_component_fraction", "largest_component_initial_fraction"):
                 reasons[key] = "pair_limit" if len(alive)**2 > pair_limit else "fewer_than_two_living_agents"
             elif key == "elongation": reasons[key] = "fewer_than_two_living_agents" if len(alive) < 2 else "degenerate_transverse_spread"
             elif key in ("target_distance", "inside_fraction") and group["command"]["type"] != "gather": reasons[key] = "not_applicable"

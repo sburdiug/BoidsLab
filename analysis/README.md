@@ -76,4 +76,8 @@ Close-approach thresholds are dimensionless: `(center distance - radius_i - radi
 
 ## Українська вижимка: нові показники
 
+Analysis version 5 adds `largest_component_initial_fraction` to the frame CSV. The existing `largest_component_fraction` uses the living count. With no survivors, the first is zero for a nonempty starting group and the second is undefined.
+
+For complete Free Boids traces, the analysis summary reports `formed_at_end`, `condition_longest_s` and `condition_time_fraction`. They use the existing living-population criterion. The duration measures use the condition before the 3-second confirmation and assign each interval to its left frame. Coursework `link-sensitivity` reports these duration measures for 80% of the **initial** composition, and labels both component fractions in its CSV.
+
 Додано кількість геометричних компонентів, частку найбільшого компонента, витягнутість рою та частку живих агентів у коридорі маршруту. Радіус зв'язку для аналізу задається окремо через `--component-radius`, типово 1 м; він не змінює фізику. Час прибуття обчислюється для 50%, 90% та 100% початкової групи за подіями. Усі показники мають обмеження, описані вище.
