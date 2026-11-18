@@ -34,6 +34,10 @@ LINK = 1.0
 THRESHOLDS = (70, 80, 90)
 SEEDS = (7, 42, 99, 123, 2026, 31415)
 FORMATION_SEEDS = (101, 223, 271, 619, 777, 941, 1777, 3037, 4096, 8191, 16180, 65521)
+VALIDATION_SEEDS = (46127, 89387, 110503, 174721, 247247, 312319, 391271, 432451,
+                    553303, 627449, 751567, 994733)
+VALIDATION_CELLS = ((3, .5, .1, 1), (3, 3, .1, 1), (30, 15, 1, 1),
+                    (30, 30, 1, 1), (30, 30, 1, .25))
 SNAPSHOT_SECONDS = (0, 1, 3, 5, 6, 60)
 SNAPSHOT_STEPS = {round(t / DT) for t in SNAPSHOT_SECONDS}
 PROFILES = ((20, 3, 0.25), (20, 3, 1), (20, 1, 1))
@@ -118,6 +122,12 @@ def paired_cases():
     for speed in (0.1, 0.15):
         yield Case(*REFERENCE[:3], speed, *REFERENCE[4:], 619, horizon_s=60,
                    snapshots_s=(0, 1, 6, 60))
+
+
+def validation_cases():
+    assert set(VALIDATION_SEEDS).isdisjoint((*SEEDS, *FORMATION_SEEDS))
+    for (spawn, view, speed, cohesion), seed in itertools.product(VALIDATION_CELLS, VALIDATION_SEEDS):
+        yield Case(80, spawn, view, speed, 20, 3, cohesion, seed, horizon_s=300)
 
 
 def time_step_cases():
@@ -583,6 +593,74 @@ def regime_map(path, rows, planned_per_cell):
     plt.close(fig)
 
 
+def wilson(success, count):
+    z = 1.959963984540054
+    p = success / count
+    center = (p + z*z / (2*count)) / (1 + z*z/count)
+    half = z * math.sqrt(p*(1-p)/count + z*z/(4*count*count)) / (1 + z*z/count)
+    return max(0, center-half), min(1, center+half)
+
+
+def validation_outputs(output, rows, binary):
+    import matplotlib.pyplot as plt
+
+    fields = ("spawn_m", "view_m", "speed_m_s", "cohesion")
+    grouped = {cell: [r for r in rows if tuple(r[k] for k in fields) == cell]
+               for cell in VALIDATION_CELLS}
+    assert all(len(cell) == len(VALIDATION_SEEDS) for cell in grouped.values())
+    assert all({r["seed"] for r in rows} == set(VALIDATION_SEEDS) for rows in grouped.values())
+    comparisons = ((0, 1), (2, 3), (3, 4))
+    deltas = []
+    for base, other in comparisons:
+        a, b = (sorted(grouped[VALIDATION_CELLS[i]], key=lambda r: r["seed"]) for i in (base, other))
+        for left, right in zip(a, b):
+            assert left["seed"] == right["seed"]
+            deltas.append(dict(base_cell=base+1, alternative_cell=other+1, seed=left["seed"],
+                               **{f"delta_{k}": right[k] - left[k]
+                                  for k in ("survivors", "contacts", "stable_80_at_300_s")}))
+    write_csv(output / "validation-pairs.csv", deltas)
+    fig, ax = plt.subplots(figsize=(8.5, 4.2), layout="constrained")
+    for i, (cell, trials) in enumerate(grouped.items()):
+        n = len(trials)
+        successes = sum(r["stable_80_at_300_s"] for r in trials)
+        p = successes / n
+        lo, hi = wilson(successes, n)
+        ax.errorbar(p, i, xerr=[[max(0, p-lo)], [max(0, hi-p)]], fmt="o",
+                    color="#2563a3", capsize=4)
+        ax.text(1.04, i, f"{successes:g}/{n}", va="center", fontsize=9)
+    ax.set(xlim=(-.05, 1.20), xticks=np.linspace(0, 1, 6), yticks=range(len(grouped)),
+           yticklabels=[f"{i+1} · Старт {r:g} м · огляд {v:g} м · згуртування {c:g}".replace(".", ",")
+                        for i, (r, v, _, c) in enumerate(grouped)],
+           xlabel="Частка виконань за останні 3 с · 95% інтервали Вілсона")
+    ax.invert_yaxis()
+    ax.grid(axis="x", alpha=.25)
+    fig.savefig(output / "coursework-regime-validation.png", dpi=180)
+    plt.close(fig)
+    wide = grouped[VALIDATION_CELLS[2]]
+    formed = [r for r in wide if r["formed_80_s"] is not None]
+    unformed = [r for r in wide if r["formed_80_s"] is None]
+    examples = []
+    if formed:
+        middle = median(r["formed_80_s"] for r in formed)
+        examples.append(min(formed, key=lambda r: (abs(r["formed_80_s"] - middle), r["seed"])))
+    if unformed:
+        examples.append(min(unformed, key=lambda r: (-r["largest_component"], r["seed"])))
+    stories = output / "examples"
+    stories.mkdir()
+    traces = {}
+    for r in examples:
+        moment = r["formed_80_s"]
+        if moment is None or not 60 < moment < 300:
+            moment = 120
+        case = Case(80, 30, 15, 1, 20, 3, 1, int(r["seed"]), horizon_s=300,
+                    snapshots_s=(0, 60, moment, 300))
+        reproduced, _, curve, snapshots = trial(case, binary, output, capture=True)
+        assert all(reproduced[key] == r[key] for key in
+                   ("survivors", "largest_component", "formed_80_s")), case
+        traces[case] = curve, snapshots
+    story_figures(stories, traces)
+
+
 def view_speed_figure(path, rows, profiles=PROFILES, metric="formed_80_s"):
     import matplotlib.pyplot as plt
 
@@ -750,7 +828,7 @@ def main():
              "formation": formation_cases, "rules": rule_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
              "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases,
-             "stories": story_cases, "paired": paired_cases}
+             "stories": story_cases, "paired": paired_cases, "validation": validation_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
                    "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)
@@ -786,6 +864,8 @@ def main():
     elif args.study == "formation-time":
         formation_time_figure(args.output / "coursework-formation-time.png", rows)
         regime_map(args.output / "coursework-regime-map.png", rows, 1 if args.seed is not None else len(SEEDS))
+    elif args.study == "validation":
+        validation_outputs(args.output, rows, binary)
     elif args.study == "view-speed":
         view_speed_figure(args.output / "coursework-view-speed.png", rows)
     elif args.study == "view-speed-profiles":
