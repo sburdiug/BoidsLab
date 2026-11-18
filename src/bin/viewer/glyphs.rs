@@ -4,13 +4,16 @@ use macroquad::prelude::*;
 pub(super) fn arrow(start: Vec2, end: Vec2, color: Color) {
     let delta = end - start;
     draw_line(start.x, start.y, end.x, end.y, 2.0, color);
-    if delta.length() > 1.0 {
-        let forward = delta.normalize();
+    let length = delta.length();
+    if length > 1.0 {
+        let forward = delta / length;
         let side = vec2(-forward.y, forward.x);
+        let head = 14.0_f32.min(length * 0.6);
+        let width = 6.0_f32.min(head * 0.5);
         draw_triangle(
             end,
-            end - forward * 14.0 + side * 6.0,
-            end - forward * 14.0 - side * 6.0,
+            end - forward * head + side * width,
+            end - forward * head - side * width,
             color,
         );
     }

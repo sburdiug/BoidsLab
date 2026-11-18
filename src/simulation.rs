@@ -22,6 +22,7 @@ mod spawn;
 mod step;
 
 pub use agent::{Agent, AgentState};
+pub use boids::FlockDecision;
 pub use commands::Command;
 pub use config::Config;
 pub use error::SimulationError;

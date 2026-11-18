@@ -39,6 +39,9 @@ impl App {
         if is_key_pressed(KeyCode::F9) {
             self.neighbors = !self.neighbors;
         }
+        if is_key_pressed(KeyCode::F12) {
+            self.explain_flock = !self.explain_flock;
+        }
         if is_key_pressed(KeyCode::F10) {
             self.camera = [0.0; 2];
             self.zoom = 80.0;

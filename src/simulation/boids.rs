@@ -1,34 +1,84 @@
-use super::{Agent, Command, Simulation, SimulationError, math::*};
+use super::{Agent, AgentState, Command, Config, Simulation, SimulationError, math::*};
+
+/// Steering from the current model tick, before collision resolution.
+#[derive(Debug, PartialEq)]
+pub struct FlockDecision {
+    pub step: u64,
+    /// Separation, alignment and cohesion, in that order.
+    pub contributions: [[f64; 2]; 3],
+    pub separation_neighbors: usize,
+    pub social_neighbors: usize,
+    pub desired: [f64; 2],
+    pub next_heading: [f64; 2],
+}
+
+fn turn_heading(current: [f64; 2], desired: [f64; 2], turn: f64) -> [f64; 2] {
+    let blended = add(scale(current, 1.0 - turn), scale(desired, turn));
+    // Opposite headings at response 0.5 cancel; choose the requested heading.
+    unit(blended).unwrap_or(desired)
+}
 
 impl Simulation {
-    pub(super) fn steer(
+    pub fn flock_decision(&self, index: usize) -> Option<FlockDecision> {
+        let agent = self.agents.get(index)?;
+        if agent.state != AgentState::Moving
+            || self.agent_group(index).command() != Command::Flock
+            || !self.obstacles.is_empty()
+            || !self.wind_zones.is_empty()
+            || !self.noise_zones.is_empty()
+        {
+            return None;
+        }
+        let config = self.agent_config(index);
+        let neighbors: Vec<_> = (0..self.agents.len())
+            .filter(|&j| self.perceives(index, j))
+            .collect();
+        let (contributions, separation_neighbors, social_neighbors) = self
+            .rule_contributions(index, &neighbors, &self.agents, config, Command::Flock)
+            .ok()?;
+        let request = contributions.into_iter().fold([0.0; 2], add);
+        if !finite(request) {
+            return None;
+        }
+        let current = unit(agent.velocity)
+            .or_else(|| unit(request))
+            .unwrap_or([1.0, 0.0]);
+        let desired = unit(request).unwrap_or(current);
+        Some(FlockDecision {
+            step: self.steps(),
+            contributions,
+            separation_neighbors,
+            social_neighbors,
+            desired,
+            next_heading: turn_heading(current, desired, config.turn_response),
+        })
+    }
+
+    fn rule_contributions(
         &self,
         index: usize,
         neighbors: &[usize],
         observed: &[Agent],
-        goal: Option<[f64; 2]>,
-    ) -> Result<[f64; 2], SimulationError> {
+        config: Config,
+        command: Command,
+    ) -> Result<([[f64; 2]; 3], usize, usize), SimulationError> {
         let agent = observed[index];
-        let config = self.agent_config(index);
-        let command = self.agent_group(index).command();
-        let goal_offset = goal.map(|p| sub(p, agent.position));
-        let desired_speed =
-            goal_offset.map_or(config.speed, |v| (norm(v) / config.dt).min(config.speed));
-        if goal_offset.is_some() && desired_speed < 1e-10 {
-            return Ok(limited(scale(agent.drift, -1.0), config.speed));
-        }
         let mut separation = [0.0; 2];
         let mut alignment = [0.0; 2];
         let mut cohesion = [0.0; 2];
+        let mut separation_neighbors = 0;
+        let mut social_neighbors = 0;
         for &j in neighbors {
             let other = &observed[j];
             let offset = sub(other.position, agent.position);
             let distance = norm(offset);
             if self.reacts_to(index, j) {
+                social_neighbors += 1;
                 cohesion = add(cohesion, offset);
                 alignment = add(alignment, unit(other.velocity).unwrap_or([0.0; 2]));
             }
             if distance > 0.0 && distance < config.separation_radius {
+                separation_neighbors += 1;
                 separation = add(
                     separation,
                     scale(
@@ -47,13 +97,38 @@ impl Simulation {
             config.alignment_weight,
             config.cohesion_weight,
         ];
-        let mut request = [0.0; 2];
-        for (vector, weight) in [separation, alignment, cohesion].into_iter().zip(weights) {
+        let mut contributions = [[0.0; 2]; 3];
+        for (output, (vector, weight)) in contributions
+            .iter_mut()
+            .zip([separation, alignment, cohesion].into_iter().zip(weights))
+        {
             if !finite(vector) {
                 return Err(SimulationError::NumericOverflow);
             }
-            request = add(request, scale(unit(vector).unwrap_or([0.0; 2]), weight));
+            *output = scale(unit(vector).unwrap_or([0.0; 2]), weight);
         }
+        Ok((contributions, separation_neighbors, social_neighbors))
+    }
+
+    pub(super) fn steer(
+        &self,
+        index: usize,
+        neighbors: &[usize],
+        observed: &[Agent],
+        goal: Option<[f64; 2]>,
+    ) -> Result<[f64; 2], SimulationError> {
+        let agent = observed[index];
+        let config = self.agent_config(index);
+        let command = self.agent_group(index).command();
+        let goal_offset = goal.map(|p| sub(p, agent.position));
+        let desired_speed =
+            goal_offset.map_or(config.speed, |v| (norm(v) / config.dt).min(config.speed));
+        if goal_offset.is_some() && desired_speed < 1e-10 {
+            return Ok(limited(scale(agent.drift, -1.0), config.speed));
+        }
+        let (contributions, _, _) =
+            self.rule_contributions(index, neighbors, observed, config, command)?;
+        let mut request = contributions.into_iter().fold([0.0; 2], add);
         let command = match command {
             Command::Flock => [0.0; 2],
             Command::Move(direction) => direction,
@@ -133,9 +208,7 @@ impl Simulation {
         } else {
             config.turn_response
         };
-        let blended = add(scale(current, 1.0 - turn), scale(desired, turn));
-        // Opposite headings at response 0.5 cancel; choose the requested heading.
-        let ground = scale(unit(blended).unwrap_or(desired), desired_speed);
+        let ground = scale(turn_heading(current, desired, turn), desired_speed);
         let velocity = if goal.is_some() {
             limited(sub(ground, agent.drift), config.speed)
         } else {

@@ -82,6 +82,7 @@ pub(crate) struct App {
     notice: Option<String>,
     selected: Option<usize>,
     neighbors: bool,
+    explain_flock: bool,
     error: Option<String>,
     navigation: bool,
     previous_mouse: Vec2,
@@ -143,6 +144,7 @@ impl App {
             notice: None,
             selected: None,
             neighbors: true,
+            explain_flock: false,
             error: None,
             navigation: true,
             previous_mouse,
@@ -170,16 +172,6 @@ impl App {
             screen_height() - HEADER - FOOTER,
         );
         let mouse = Vec2::from(mouse_position());
-        self.sync_markers();
-        for ((marker, position), agent) in self
-            .markers
-            .iter_mut()
-            .zip(self.playback.interpolated_positions(&self.world))
-            .zip(self.world.agents())
-        {
-            marker.position = position;
-            marker.direction = movement_direction(marker.direction, agent.velocity());
-        }
         let card = Rect::new(screen_width() - 268.0, 90.0, 250.0, 294.0);
         let ctx = FrameContext {
             area,
@@ -188,16 +180,31 @@ impl App {
             can_command: self.playback.state() != PlaybackState::Stopped && self.error.is_none(),
         };
         let apply_route = self.handle_input(ctx);
-        self.draw_canvas(ctx);
         let restart = self.draw_playback();
         self.draw_settings(ctx, apply_route);
         self.draw_commands(ctx, restart);
+        self.sync_markers();
+        for (id, ((marker, position), agent)) in self
+            .markers
+            .iter_mut()
+            .zip(self.playback.interpolated_positions(&self.world))
+            .zip(self.world.agents())
+            .enumerate()
+        {
+            marker.position = if self.explain_flock && self.selected == Some(id) {
+                agent.position()
+            } else {
+                position
+            };
+            marker.direction = movement_direction(marker.direction, agent.velocity());
+        }
+        self.draw_canvas(ctx);
+        self.draw_overlays(ctx);
         if let Err(e) = self
             .playback
             .frame(get_frame_time() as f64, &mut self.world)
         {
             self.error = Some(e.to_string());
         }
-        self.draw_overlays(ctx);
     }
 }

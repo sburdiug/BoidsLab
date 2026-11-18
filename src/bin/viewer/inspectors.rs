@@ -159,6 +159,115 @@ pub(super) fn object_inspector(object: SceneObject, x: f32) {
 }
 
 impl App {
+    fn draw_flock_decision(&self, area: Rect) {
+        use super::{camera::screen_point, glyphs::arrow};
+        let x = screen_width() - 252.0;
+        let Some(id) = self.selected else {
+            label("F12 · Select an agent", x, 408.0, 15.0, MUTED);
+            return;
+        };
+        let Some(decision) = self.world.flock_decision(id) else {
+            label("F12 · Select live Free Boids agent", x, 408.0, 15.0, MUTED);
+            label(
+                "Use a scene without objects or fields",
+                x,
+                428.0,
+                15.0,
+                MUTED,
+            );
+            return;
+        };
+        let origin = screen_point(
+            self.world.agents()[id].position(),
+            self.camera,
+            self.zoom,
+            area,
+        );
+        let config = self.world.agent_config(id);
+        let max_contribution = decision
+            .contributions
+            .iter()
+            .map(|[a, b]| a.hypot(*b))
+            .fold(1.0_f64, f64::max);
+        let colors = [ORANGE, SKYBLUE, GREEN, YELLOW, WHITE];
+        label(
+            &format!(
+                "F12 · tick {} → {}",
+                decision.step,
+                decision.step.saturating_add(1)
+            ),
+            x,
+            408.0,
+            15.0,
+            TEXT,
+        );
+        let mut arrows = Vec::new();
+        for (i, (name, vector)) in [
+            ("Separation", decision.contributions[0]),
+            ("Alignment", decision.contributions[1]),
+            ("Cohesion", decision.contributions[2]),
+            ("Desired heading", decision.desired),
+            ("Next heading before contact", decision.next_heading),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let scale = if i < 3 {
+                64.0 / max_contribution
+            } else {
+                78.0 + 14.0 * (i - 3) as f64
+            };
+            let end = origin + vec2((vector[0] * scale) as f32, (-vector[1] * scale) as f32);
+            if origin.distance(end) > 1.0 && area.contains(origin) && area.contains(end) {
+                arrows.push((end, colors[i]));
+            }
+            let line = if i < 3 {
+                let count = if i == 0 {
+                    decision.separation_neighbors
+                } else {
+                    decision.social_neighbors
+                };
+                format!(
+                    "{name}: {count} neighbors · {:.2}",
+                    vector[0].hypot(vector[1])
+                )
+            } else {
+                name.into()
+            };
+            label(&line, x, 432.0 + 19.0 * i as f32, 15.0, colors[i]);
+        }
+        arrows.sort_by(|(a, _), (b, _)| {
+            origin
+                .distance_squared(*b)
+                .total_cmp(&origin.distance_squared(*a))
+        });
+        for (end, color) in arrows {
+            arrow(origin, end, color);
+        }
+        label("Rule vectors are unitless", x, 530.0, 15.0, MUTED);
+        for (range, color) in [
+            (config.neighbor_radius, MUTED),
+            (config.separation_radius, ORANGE),
+        ] {
+            let radius = (range * self.zoom) as f32;
+            if area.contains(origin - Vec2::splat(radius))
+                && area.contains(origin + Vec2::splat(radius))
+            {
+                draw_circle_lines(origin.x, origin.y, radius, 1.2, color);
+            }
+        }
+        label(
+            &format!(
+                "Separation {:.2} m · view {:.2} m",
+                config.separation_radius, config.neighbor_radius
+            ),
+            x,
+            549.0,
+            15.0,
+            MUTED,
+        );
+    }
+
     pub(super) fn draw_overlays(&mut self, ctx: FrameContext) {
         let FrameContext { area, .. } = ctx;
         label("O Hovering = alive, waiting", 16.0, 741.0, 16.0, ARRIVED);
@@ -170,6 +279,17 @@ impl App {
         {
             object_inspector(object, screen_width() - 268.0);
         } else {
+            if self.explain_flock {
+                self.draw_flock_decision(area);
+            } else if self.selected.is_some() {
+                label(
+                    "F12 · Explain Free Boids",
+                    screen_width() - 252.0,
+                    408.0,
+                    15.0,
+                    MUTED,
+                );
+            }
             inspector(&self.world, self.selected, screen_width() - 268.0);
         }
         if let Some(message) = self.error.as_ref().or(self.notice.as_ref()) {
@@ -184,7 +304,7 @@ impl App {
                 if self.error.is_some() {
                     "! RUN PAUSED / RESTART TO APPLY VALID SETTINGS"
                 } else {
-                    "! COMMAND NOT APPLIED"
+                    "SIMULATION NOTICE"
                 },
                 PANEL + 24.0,
                 screen_height() - FOOTER - 53.0,

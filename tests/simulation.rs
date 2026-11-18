@@ -677,3 +677,34 @@ fn si_units_match_simple_uniform_motion() {
     assert!((world.time() - 1.0).abs() < 1e-12);
     assert!((world.agents()[0].position()[0] - 2.0).abs() < 1e-12);
 }
+#[test]
+fn flock_explanation_matches_the_next_tick_without_changing_the_run() {
+    let config = Config {
+        neighbor_radius: 2.0,
+        separation_weight: 20.0,
+        alignment_weight: 3.0,
+        cohesion_weight: 1.0,
+        ..Config::default()
+    };
+    let agents = vec![
+        Agent::new([0.0, 0.0], [config.speed, 0.0]).unwrap(),
+        Agent::new([0.8, 0.0], [0.0, config.speed]).unwrap(),
+    ];
+    let mut inspected = Simulation::new(config, agents.clone()).unwrap();
+    let mut control = Simulation::new(config, agents).unwrap();
+    let decision = inspected.flock_decision(0).unwrap();
+    assert_eq!(decision.step, 0);
+    assert_eq!(decision.separation_neighbors, 0);
+    assert_eq!(decision.social_neighbors, 1);
+    assert_eq!(decision.contributions, [[0.0, 0.0], [0.0, 3.0], [1.0, 0.0]]);
+    assert!((decision.desired[1] / decision.desired[0] - 3.0).abs() < 1e-12);
+    assert_eq!(inspected.flock_decision(0), Some(decision));
+    let decision = inspected.flock_decision(0).unwrap();
+    inspected.step().unwrap();
+    control.step().unwrap();
+    assert_eq!(inspected.agents(), control.agents());
+    assert_eq!(
+        inspected.agents()[0].velocity(),
+        decision.next_heading.map(|x| x * config.speed)
+    );
+}
