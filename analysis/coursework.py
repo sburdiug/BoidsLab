@@ -8,6 +8,7 @@ import math
 import os
 import subprocess
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 from statistics import mean, median
 from tempfile import TemporaryDirectory
@@ -113,6 +114,12 @@ def story_cases():
         yield Case(80, spawn, view, speed, *REFERENCE[4:], seed, horizon_s=horizon, snapshots_s=times)
 
 
+def paired_cases():
+    for speed in (0.1, 0.15):
+        yield Case(*REFERENCE[:3], speed, *REFERENCE[4:], 619, horizon_s=60,
+                   snapshots_s=(0, 1, 6, 60))
+
+
 def time_step_cases():
     for (spawn, view, speed, horizon), dt, seed in itertools.product(
             ((3, 3, 0.1, 60), (3, 3, 0.15, 60), (30, 15, 1, 180)),
@@ -162,7 +169,7 @@ def adjacency(positions, radius):
     return links
 
 
-def trial(case, binary, output, capture=False, proximity=False, compare_living=False):
+def trial(case, binary, output, capture=False, proximity=False, compare_living=False, keep_trace=False):
     separation_radius = SEPARATION if case.separation_radius_m is None else case.separation_radius_m
     dt = DT if case.dt_s is None else case.dt_s
     config = {"dt": dt, "body_radius": BODY, "separation_radius": separation_radius, "turn_response": TURN,
@@ -174,7 +181,13 @@ def trial(case, binary, output, capture=False, proximity=False, compare_living=F
     steps = round((case.horizon_s or STEPS * DT) / dt)
     args = ["--steps", str(steps), "--dt", str(dt), "--group", "0", "0",
             str(case.agents), str(case.spawn_m), str(case.seed), "boids", *flags]
-    with TemporaryDirectory(dir=output) as directory:
+    if keep_trace:
+        folder = output / f"speed-{case.speed_m_s:g}"
+        folder.mkdir()
+        directory_context = nullcontext(folder)
+    else:
+        directory_context = TemporaryDirectory(dir=output)
+    with directory_context as directory:
         folder = Path(directory)
         with (folder / "stdout.json").open("wb") as stdout:
             subprocess.run([str(binary), *args, "--trace", str(folder / "trace.jsonl")],
@@ -295,7 +308,7 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
     return result, initial, curve, snapshots
 
 
-def run_cases(cases, binary, output, capture=False, proximity=False, compare_living=False):
+def run_cases(cases, binary, output, capture=False, proximity=False, compare_living=False, keep_trace=False):
     cases = list(cases)
     assert cases and len(cases) == len(set(cases))
     starts = {}
@@ -304,7 +317,8 @@ def run_cases(cases, binary, output, capture=False, proximity=False, compare_liv
     with ProcessPoolExecutor(max_workers=min(10, len(cases))) as pool:
         for count, (row, initial, curve, snapshots) in enumerate(
                 pool.map(trial, cases, itertools.repeat(binary), itertools.repeat(output),
-                         itertools.repeat(capture), itertools.repeat(proximity), itertools.repeat(compare_living)), 1):
+                         itertools.repeat(capture), itertools.repeat(proximity),
+                         itertools.repeat(compare_living), itertools.repeat(keep_trace)), 1):
             key = (row["agents"], row["spawn_m"], row["seed"])
             previous = starts.setdefault(key, initial)
             assert [(uid, p) for uid, p, _ in initial] == [(uid, p) for uid, p, _ in previous], key
@@ -436,6 +450,33 @@ def story_figures(output, traces):
         fig.suptitle(title.replace(".", ","), fontsize=12)
         fig.savefig(output / f"coursework-story-{number}.png", dpi=180)
         plt.close(fig)
+
+
+def paired_figure(path, traces):
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator
+
+    limits = story_limits([frame for _, snapshots in traces.values() for frame in snapshots])
+    fig = plt.figure(figsize=(9, 7), layout="constrained")
+    grid = fig.add_gridspec(4, 4, height_ratios=(1.45, 1, 1.45, 1))
+    for i, (case, (curve, snapshots)) in enumerate(traces.items()):
+        times = case.snapshots_s
+        by_time = {r["time_s"]: r for r in curve}
+        assert len(times) == len(snapshots)
+        for j, (time, agents) in enumerate(zip(times, snapshots)):
+            ax = fig.add_subplot(grid[2*i, j])
+            draw_story_frame(ax, agents, limits, time, by_time[time])
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=2, prune="both"))
+            ax.tick_params(labelsize=8)
+            if j == 0:
+                ax.set_ylabel("y, м")
+        ax = fig.add_subplot(grid[2*i+1, :])
+        draw_story_curves(ax, case, curve, times)
+        ax.set(xlim=(0, case.horizon_s), title=f"{case.speed_m_s:g} м/с".replace(".", ","))
+    fig.suptitle("Два запуски з початку · seed 619 · старт і огляд 3 м", fontsize=12)
+    fig.legend(*ax.get_legend_handles_labels(), loc="outside lower center", ncol=3, fontsize=8)
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
 
 
 def scale_figure(path, rows):
@@ -708,7 +749,8 @@ def main():
              "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
              "formation": formation_cases, "rules": rule_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
-             "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases, "stories": story_cases}
+             "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases,
+             "stories": story_cases, "paired": paired_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
                    "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)
@@ -722,12 +764,13 @@ def main():
         parser.error(f"--seed {args.seed} is unavailable for {args.study}")
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
-    capture = args.study in ("formation", "view-formation", "stories")
+    capture = args.study in ("formation", "view-formation", "stories", "paired")
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     rows, traces = run_cases((case for case in cases[args.study]()
                               if args.seed is None or case.seed == args.seed), binary, args.output,
                              capture, proximity=args.study == "density",
-                             compare_living=args.study in ("view-speed-profiles", "scale"))
+                             compare_living=args.study in ("view-speed-profiles", "scale"),
+                             keep_trace=args.study == "paired")
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash, "Simulator changed during the run."
     write_csv(args.output / f"{args.study}.csv", rows)
     if args.study == "formation":
@@ -736,6 +779,8 @@ def main():
         view_formation_figure(args.output / "coursework-view-formation.png", traces)
     elif args.study == "stories":
         story_figures(args.output, traces)
+    elif args.study == "paired":
+        paired_figure(args.output / "coursework-paired.png", traces)
     elif args.study == "scale":
         scale_figure(args.output / "coursework-scale.png", rows)
     elif args.study == "formation-time":

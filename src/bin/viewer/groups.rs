@@ -102,7 +102,8 @@ impl App {
         })();
         match result {
             Ok(()) => {
-                self.notice = None;
+                self.notice =
+                    Some("Applied to current state. Restart reuses seed with this profile.".into());
                 self.error = None;
             }
             Err(e) => self.notice = Some(e),
