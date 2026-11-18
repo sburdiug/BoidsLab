@@ -24,6 +24,8 @@ from swarm_analysis.reader import iter_run, strict_json
 
 DT = 0.1
 STEPS = 600
+LONG_CHECKPOINTS = (60, 120, 180, 300)
+LONG_CHECKPOINT_STEPS = {round(time / DT): time for time in LONG_CHECKPOINTS}
 BODY = 0.1
 SEPARATION = 0.3
 TURN = 0.1
@@ -34,10 +36,14 @@ FORMATION_SEEDS = (101, 223, 271, 619, 777, 941, 1777, 3037, 4096, 8191, 16180, 
 SNAPSHOT_SECONDS = (0, 1, 3, 5, 6, 60)
 SNAPSHOT_STEPS = {round(t / DT) for t in SNAPSHOT_SECONDS}
 PROFILES = ((20, 3, 0.25), (20, 3, 1), (20, 1, 1))
+VIEW_SPEED_PROFILES = ((20, 3, 1), (20, 1, 3), (10, 1, 3), (10, 3, 3), (10, 3, 1))
 REFERENCE = (80, 3, 3, 0.1, 20, 3, 1)
 DENSE_VIEWS = (1, 2, 3, 4)
 DENSE_SPEEDS = (0.1, 0.15, 0.25, 0.5, 1, 2)
 RULE_WEIGHTS = ((0, 5, 10, 20), (0, 1, 3), (0, 1, 3, 6))
+REFINED_WEIGHTS = ((0, 1, 2, 3, 4, 5, 10, 20), (1, 2, 3), (0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3))
+SCALED_REFERENCE = ((10, 1.5, 0.5), (40, 6, 2))
+SEPARATION_RADII = (0.25, SEPARATION, 0.35, 0.4, 0.5, 0.6, REFERENCE[2])
 POPULATIONS = (10, 20, 40, 80, 120)
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -51,6 +57,9 @@ class Case(NamedTuple):
     alignment: float
     cohesion: float
     seed: int
+    separation_radius_m: float | None = None
+    scaled_link_m: float | None = None
+    horizon_s: int | None = None
 
 
 def view_speed_cases():
@@ -58,6 +67,33 @@ def view_speed_cases():
         yield Case(80, 3, view, speed, *weights, seed)
     for view, weights, seed in itertools.product((4, 6, 10, 16), PROFILES, SEEDS):
         yield Case(100, 20, view, 0.5, *weights, seed)
+
+
+def view_speed_profile_cases():
+    for weights, view, speed, seed in itertools.product(VIEW_SPEED_PROFILES, DENSE_VIEWS, DENSE_SPEEDS, SEEDS):
+        yield Case(*REFERENCE[:2], view, speed, *weights, seed)
+
+
+def view_formation_cases():
+    profiles = dict.fromkeys((*VIEW_SPEED_PROFILES, *PROFILES))
+    for weights, seed in itertools.product(profiles, SEEDS):
+        yield Case(*REFERENCE[:2], 0.5, REFERENCE[3], *weights, seed)
+    for view, seed in itertools.product((1.5, REFERENCE[2]), SEEDS):
+        yield Case(*REFERENCE[:2], view, *REFERENCE[3:], seed)
+
+
+def scale_cases():
+    for spawn, view_ratio, speed, seed in itertools.product(
+            (3, 20, 30, 100), (1/6, 0.5, 1), (0.1, 0.5, 1, 2), SEEDS):
+        yield Case(REFERENCE[0], spawn, spawn * view_ratio, speed, *REFERENCE[4:], seed,
+                   scaled_link_m=spawn / 3)
+
+
+def formation_time_cases():
+    for spawn, speeds in ((3, (0.1, 1)), (30, (1, 2))):
+        for ratio, speed, cohesion, seed in itertools.product((1/6, 0.5, 1), speeds, (0.25, 1), SEEDS):
+            yield Case(REFERENCE[0], spawn, spawn * ratio, speed, 20, 3, cohesion, seed,
+                       horizon_s=LONG_CHECKPOINTS[-1])
 
 
 def formation_cases():
@@ -71,6 +107,20 @@ def rule_cases():
         yield Case(*REFERENCE[:2], view, speed, *weights, seed)
     for weights, seed in itertools.product(((20, 3, 1), (0, 3, 1), (20, 0, 1), (20, 3, 0)), FORMATION_SEEDS):
         yield Case(*REFERENCE[:4], *weights, seed)
+
+
+def refinement_cases():
+    profiles = itertools.chain(itertools.product(*REFINED_WEIGHTS), SCALED_REFERENCE)
+    for weights, seed in itertools.product(profiles, SEEDS):
+        yield Case(*REFERENCE[:4], *weights, seed)
+
+
+def separation_radius_cases():
+    for speed, seed in itertools.product((REFERENCE[3], 0.25), FORMATION_SEEDS):
+        scene = (*REFERENCE[:3], speed)
+        yield Case(*scene, 0, 3, 1, seed, SEPARATION)
+        for radius, weight in itertools.product(SEPARATION_RADII, (5, 20)):
+            yield Case(*scene, weight, 3, 1, seed, radius)
 
 
 def density_cases():
@@ -87,33 +137,38 @@ def adjacency(positions, radius):
     return links
 
 
-def trial(case, binary, output, capture=False, proximity=False):
-    config = {"dt": DT, "body_radius": BODY, "separation_radius": SEPARATION, "turn_response": TURN,
+def trial(case, binary, output, capture=False, proximity=False, compare_living=False):
+    separation_radius = SEPARATION if case.separation_radius_m is None else case.separation_radius_m
+    config = {"dt": DT, "body_radius": BODY, "separation_radius": separation_radius, "turn_response": TURN,
               "neighbor_radius": case.view_m, "speed": case.speed_m_s,
               "separation_weight": case.separation, "alignment_weight": case.alignment,
               "cohesion_weight": case.cohesion}
     flags = [value for key, number in config.items() if key != "dt"
              for value in ("--" + key.replace("_", "-"), str(number))]
-    args = ["--steps", str(STEPS), "--dt", str(DT), "--group", "0", "0",
+    steps = STEPS if case.horizon_s is None else round(case.horizon_s / DT)
+    args = ["--steps", str(steps), "--dt", str(DT), "--group", "0", "0",
             str(case.agents), str(case.spawn_m), str(case.seed), "boids", *flags]
     with TemporaryDirectory(dir=output) as directory:
         folder = Path(directory)
         with (folder / "stdout.json").open("wb") as stdout:
             subprocess.run([str(binary), *args, "--trace", str(folder / "trace.jsonl")],
                            stdout=stdout, check=True, timeout=120)
-        return measure(case, config, folder, capture, proximity)
+        return measure(case, config, folder, steps, capture, proximity, compare_living)
 
 
-def measure(case, config, folder, capture, proximity):
+def measure(case, config, folder, steps, capture, proximity, compare_living):
     formation = {threshold: {"command": "flock", "formation_start": None, "time_to_formation": None}
                  for threshold in THRESHOLDS}
+    living_formation = {"command": "flock", "formation_start": None, "time_to_formation": None}
+    largest_at_living_formation = None
     best_aligned_component = 0
     peak_polarization = 0.0
     curve = []
     snapshots = []
     previous_pairs = {factor: set() for factor in PROXIMITY_MULTIPLIERS}
     episodes = dict.fromkeys(PROXIMITY_MULTIPLIERS, 0)
-    for frame in iter_run(folder, expected_steps=STEPS, trace_every=1):
+    checkpoints = {}
+    for frame in iter_run(folder, expected_steps=steps, trace_every=1):
         if frame["steps"] == 0:
             (group,) = frame["groups"]
             assert all(group["config"][key] == value for key, value in config.items()), case
@@ -144,6 +199,17 @@ def measure(case, config, folder, capture, proximity):
                 best_aligned_component = max(best_aligned_component, largest)
         for threshold, state in formation.items():
             update_formation(state, row, 1, initial_fraction=threshold / 100)
+        if case.horizon_s is not None and frame["steps"] in LONG_CHECKPOINT_STEPS:
+            time = LONG_CHECKPOINT_STEPS[frame["steps"]]
+            start = formation[80]["formation_start"]
+            checkpoints[f"survivors_{time}_s"] = living
+            checkpoints[f"largest_component_{time}_s"] = largest
+            checkpoints[f"stable_80_at_{time}_s"] = int(
+                start is not None and frame["time"] - start + 1e-9 >= FORMATION_SECONDS)
+        if compare_living and living_formation["time_to_formation"] is None:
+            update_formation(living_formation, row, 1)
+            if living_formation["time_to_formation"] is not None:
+                largest_at_living_formation = largest
         if capture:
             curve.append({"time_s": round(frame["time"], 9), "survivors": living, "largest_component": largest,
                           "polarization": polarization, "components": row["component_count"] or 0,
@@ -152,22 +218,43 @@ def measure(case, config, folder, capture, proximity):
                 snapshots.append(frame["agents"])
 
     raw = strict_json((folder / "stdout.json").read_text(encoding="utf-8"))
-    result = {**case._asdict(), "initial_with_neighbors": seen, "initial_view_component": view_component,
+    parameters = {key: value for key, value in case._asdict().items() if value is not None}
+    result = {**parameters, "initial_with_neighbors": seen, "initial_view_component": view_component,
               "peak_polarization": peak_polarization, "peak_aligned_component": best_aligned_component,
               "survivors": living, "largest_component": largest, "polarization": polarization,
               "contacts": sum(event["type"] == "agent_contact" for event in raw["events"])}
     for threshold, state in formation.items():
         time = state["time_to_formation"]
         result[f"formed_{threshold}_s"] = None if time is None else round(time, 9)
+    if case.horizon_s is not None:
+        assert len(checkpoints) == 3 * len(LONG_CHECKPOINTS), case
+        result.update(checkpoints)
     if capture:
         start = formation[80]["formation_start"]
         result["formed_80_at_end"] = int(start is not None and frame["time"] - start + 1e-9 >= FORMATION_SECONDS)
     if proximity:
         result.update({f"episodes_{factor:g}r": count for factor, count in episodes.items()})
+    if case.scaled_link_m is not None:
+        live_positions = [a["position"] for a in raw["agents"] if a["state"] != "terminated"]
+        components = connected_components(adjacency(live_positions, case.scaled_link_m))
+        result["scaled_largest_component"] = max(map(len, components), default=0)
+        assert largest <= result["scaled_largest_component"] <= living, case
+    if compare_living:
+        time = living_formation["time_to_formation"]
+        survival = living_formation.get("survival_at_formation")
+        result.update(
+            formed_80_living_s=None if time is None else round(time, 9),
+            survivors_at_living_formation=None if survival is None else round(survival * case.agents),
+            largest_at_living_formation=largest_at_living_formation,
+            contacts_first_3_s=sum(event["type"] == "agent_contact" and event["time"] <= FORMATION_SECONDS
+                                   for event in raw["events"]),
+        )
+        if result["formed_80_s"] is not None:
+            assert result["formed_80_living_s"] <= result["formed_80_s"], case
     return result, initial, curve, snapshots
 
 
-def run_cases(cases, binary, output, capture=False, proximity=False):
+def run_cases(cases, binary, output, capture=False, proximity=False, compare_living=False):
     cases = list(cases)
     assert cases and len(cases) == len(set(cases))
     starts = {}
@@ -176,13 +263,14 @@ def run_cases(cases, binary, output, capture=False, proximity=False):
     with ProcessPoolExecutor(max_workers=min(10, len(cases))) as pool:
         for count, (row, initial, curve, snapshots) in enumerate(
                 pool.map(trial, cases, itertools.repeat(binary), itertools.repeat(output),
-                         itertools.repeat(capture), itertools.repeat(proximity)), 1):
+                         itertools.repeat(capture), itertools.repeat(proximity), itertools.repeat(compare_living)), 1):
             key = (row["agents"], row["spawn_m"], row["seed"])
             previous = starts.setdefault(key, initial)
             assert [(uid, p) for uid, p, _ in initial] == [(uid, p) for uid, p, _ in previous], key
             np.testing.assert_allclose([h for _, _, h in initial], [h for _, _, h in previous],
                                        rtol=0, atol=1e-12, err_msg=str(key))
-            assert all(0 <= row[f"formed_{t}_s"] <= STEPS * DT
+            horizon = cases[count - 1].horizon_s or STEPS * DT
+            assert all(0 <= row[f"formed_{t}_s"] <= horizon
                        for t in THRESHOLDS if row[f"formed_{t}_s"] is not None), row
             times = [float("inf") if row[f"formed_{t}_s"] is None else row[f"formed_{t}_s"] for t in THRESHOLDS]
             assert times == sorted(times), row
@@ -201,16 +289,116 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def view_speed_figure(path, rows):
+def view_formation_figure(path, traces):
     import matplotlib.pyplot as plt
 
-    counts = {key: [] for key in itertools.product(PROFILES, DENSE_VIEWS, DENSE_SPEEDS)}
+    views = (0.5, 1.5, REFERENCE[2])
+    times = (0, 3, 6, 60)
+    examples = [traces[Case(*REFERENCE[:2], view, *REFERENCE[3:], 99)] for view in views]
+    points = np.array([a["position"] for _, snapshots in examples for frame in snapshots for a in frame])
+    lo, hi = points.min(axis=0) - 0.35, points.max(axis=0) + 0.35
+    fig, axes = plt.subplots(3, 4, figsize=(11, 8), sharex=True, sharey=True, layout="constrained")
+    for i, (view, (curve, snapshots)) in enumerate(zip(views, examples)):
+        for j, time in enumerate(times):
+            agents = snapshots[SNAPSHOT_SECONDS.index(time)]
+            live = np.array([a["position"] for a in agents if a["state"] != "terminated"]).reshape(-1, 2)
+            dead = np.array([a["position"] for a in agents if a["state"] == "terminated"]).reshape(-1, 2)
+            groups = sorted(connected_components(adjacency(live, LINK)), key=len, reverse=True)
+            largest = max(map(len, groups), default=0)
+            sample = curve[round(time / DT)]
+            assert (len(live), len(groups), largest) == (
+                sample["survivors"], sample["components"], sample["largest_component"])
+            ax = axes[i, j]
+            ax.scatter(*dead.T, s=12, color="#8a9097", marker="x", linewidths=0.65)
+            for k, group in reversed(list(enumerate(groups))):
+                color = ("#007d72", "#b75a22", "#5865af")[k] if k < 3 else "#b3b8c4"
+                ax.scatter(*live[group].T, color=color, s=10)
+            ax.text(0.03, 0.96, f"Компонент: {len(groups)}\nНайбільша: {largest}/{len(live)}",
+                    transform=ax.transAxes, va="top", fontsize=8,
+                    bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.9})
+            ax.set(xlim=(lo[0], hi[0]), ylim=(lo[1], hi[1]), aspect="equal")
+            if i == 0:
+                ax.set_title(f"{time} с")
+            if j == 0:
+                ax.set_ylabel(f"Огляд {view:g} м".replace(".", ",") + "\ny, м")
+            if i == len(views) - 1:
+                ax.set_xlabel("x, м")
+    fig.savefig(path, dpi=165)
+    plt.close(fig)
+
+
+def scale_figure(path, rows):
+    import matplotlib.pyplot as plt
+
+    speeds = (0.1, 0.5, 1, 2)
+    fig, axes = plt.subplots(2, 2, figsize=(9, 5.6), sharex=True, sharey=True, layout="constrained")
+    for ax, spawn in zip(axes.flat, (3, 20, 30, 100)):
+        cells = [[r for r in rows if r["spawn_m"] == spawn and r["view_m"] == spawn / 2 and r["speed_m_s"] == speed]
+                 for speed in speeds]
+        assert all(cells) and len({len(cell) for cell in cells}) == 1
+        for key, label, color, marker in (("survivors", "Живі", "#2563a3", "o"),
+                                          ("largest_component", "Найбільша компонента", "#007d72", "s")):
+            values = [mean(r[key] for r in cell) for cell in cells]
+            ax.plot(speeds, values, label=label, color=color, marker=marker)
+        ax.set(title=f"Старт {spawn:g} м · огляд {spawn/2:g} м".replace(".", ","), ylim=(0, 85),
+               xticks=speeds, xticklabels=[str(v).replace(".", ",") for v in speeds])
+        ax.grid(axis="y", alpha=0.2)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("Агентів на 60 с")
+    for ax in axes[-1]:
+        ax.set_xlabel("Швидкість, м/с")
+    fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=2)
+    fig.savefig(path, dpi=165)
+    plt.close(fig)
+
+
+def formation_time_figure(path, rows):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 3, figsize=(12, 6), sharex=True, sharey=True, layout="constrained")
+    lines = {}
+    for spawn, panels in zip((3, 30), axes):
+        for ratio, ax in zip((1/6, 0.5, 1), panels):
+            view = spawn * ratio
+            cell = [r for r in rows if r["spawn_m"] == spawn and r["view_m"] == view]
+            replicates = len({r["seed"] for r in cell})
+            assert replicates > 0
+            for speed, cohesion in sorted({(r["speed_m_s"], r["cohesion"]) for r in cell}):
+                trials = [r for r in cell if (r["speed_m_s"], r["cohesion"]) == (speed, cohesion)]
+                assert len(trials) == replicates
+                times = sorted(r["formed_80_s"] for r in trials if r["formed_80_s"] is not None)
+                count = len(times)
+                label = f"{speed:g} м/с · згуртування {cohesion:g}".replace(".", ",")
+                color = {0.1: "#007d72", 1: "#2563a3", 2: "#a64c18"}[speed]
+                line = ax.step([0, *times, LONG_CHECKPOINTS[-1]], [0, *range(1, count + 1), count],
+                               where="post", color=color, ls="-" if cohesion == 1 else "--", lw=1.7)
+                lines[label] = line[0]
+            ax.axvline(60, ls=":", color="#666a73", lw=1)
+            ax.set_title(f"Старт {spawn:g} м · огляд {view:g} м".replace(".", ","))
+            ax.set(xticks=(0, *LONG_CHECKPOINTS), ylim=(-0.2, replicates + 0.3),
+                   yticks=range(replicates + 1))
+            ax.grid(axis="y", alpha=0.18)
+        panels[0].set_ylabel("Прогонів із формуванням")
+    for ax in axes[-1]:
+        ax.set_xlabel("Час, с")
+    fig.legend(lines.values(), lines.keys(), loc="outside lower center", ncol=3, fontsize=8)
+    fig.savefig(path, dpi=165)
+    plt.close(fig)
+
+
+def view_speed_figure(path, rows, profiles=PROFILES, metric="formed_80_s"):
+    import matplotlib.pyplot as plt
+
+    counts = {key: [] for key in itertools.product(profiles, DENSE_VIEWS, DENSE_SPEEDS)}
     for row in rows:
         if row["agents"] == 80:
             key = ((row["separation"], row["alignment"], row["cohesion"]), row["view_m"], row["speed_m_s"])
-            counts[key].append(row["formed_80_s"])
-    fig, axes = plt.subplots(1, len(PROFILES), figsize=(13, 3.5), layout="constrained", sharey=True)
-    for ax, weights in zip(axes, PROFILES):
+            counts[key].append(row[metric])
+    columns = 3
+    plot_rows = math.ceil(len(profiles) / columns)
+    fig, axes = plt.subplots(plot_rows, columns, figsize=(13, 3.5 * plot_rows),
+                             layout="constrained", sharey="row", squeeze=False)
+    for i, (ax, weights) in enumerate(zip(axes.flat, profiles)):
         matrix = [[counts[weights, view, speed] for speed in DENSE_SPEEDS] for view in DENSE_VIEWS]
         rates = [[sum(t is not None for t in times) / len(times) for times in line] for line in matrix]
         image = ax.imshow(rates, vmin=0, vmax=1, cmap="YlGnBu", origin="lower")
@@ -225,8 +413,13 @@ def view_speed_figure(path, rows):
         ax.set_title("Ваги " + " / ".join(str(weight).replace(".", ",") for weight in weights))
         ax.set(xticks=range(len(DENSE_SPEEDS)), xticklabels=[str(speed).replace(".", ",") for speed in DENSE_SPEEDS],
                xlabel="Швидкість, м/с", yticks=range(len(DENSE_VIEWS)), yticklabels=DENSE_VIEWS)
-    axes[0].set_ylabel("Радіус огляду, м")
-    fig.colorbar(image, ax=axes, label="Частка сформованих роїв", shrink=0.85)
+        if i % columns == 0:
+            ax.set_ylabel("Радіус огляду, м")
+    for ax in list(axes.flat)[len(profiles):]:
+        ax.set_visible(False)
+    population = "живих агентів" if metric == "formed_80_living_s" else "початкового складу"
+    fig.colorbar(image, ax=list(axes.flat)[:len(profiles)],
+                 label=f"Частка успіхів за порога 80% {population}", shrink=0.85)
     fig.savefig(path, dpi=165)
     plt.close(fig)
 
@@ -247,7 +440,7 @@ def formation_figures(output, rows, traces):
     curve_rows = []
     fig, axes = plt.subplots(2, 1, figsize=(9, 6), sharex=True, layout="constrained")
     for ax, result in zip(axes, examples):
-        case = Case(*(result[key] for key in Case._fields))
+        case = Case(*(result.get(key) for key in Case._fields))
         curve, _ = traces[case]
         curve_rows.extend({"seed": case.seed, "speed_m_s": case.speed_m_s, **row} for row in curve)
         time = [r["time_s"] for r in curve]
@@ -271,7 +464,7 @@ def formation_figures(output, rows, traces):
 
     fig, axes = plt.subplots(2, 6, figsize=(13, 5), layout="constrained")
     for row_axes, result in zip(axes, examples):
-        case = Case(*(result[key] for key in Case._fields))
+        case = Case(*(result.get(key) for key in Case._fields))
         _, snapshots = traces[case]
         points = np.asarray([a["position"] for agents in snapshots for a in agents])
         lo, hi = points.min(axis=0) - 0.3, points.max(axis=0) + 0.3
@@ -355,8 +548,12 @@ def density_figure(path, rows):
 
 
 def main():
-    cases = {"view-speed": view_speed_cases, "formation": formation_cases, "rules": rule_cases,
-             "density": density_cases}
+    cases = {"view-speed": view_speed_cases, "view-speed-profiles": view_speed_profile_cases,
+             "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
+             "formation": formation_cases, "rules": rule_cases,
+             "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases}
+    study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
+                   "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study", choices=cases)
     parser.add_argument("--binary", type=Path,
@@ -364,21 +561,32 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, help="Reproduce the matched slice for a single seed.")
     args = parser.parse_args()
-    if args.seed is not None and (args.study not in ("view-speed", "rules") or args.seed not in SEEDS):
-        parser.error(f"--seed requires view-speed or rules and one of {SEEDS}")
+    if args.seed is not None and args.seed not in study_seeds.get(args.study, ()):
+        parser.error(f"--seed {args.seed} is unavailable for {args.study}")
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
-    capture = args.study == "formation"
+    capture = args.study in ("formation", "view-formation")
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     rows, traces = run_cases((case for case in cases[args.study]()
                               if args.seed is None or case.seed == args.seed), binary, args.output,
-                             capture, proximity=args.study == "density")
+                             capture, proximity=args.study == "density",
+                             compare_living=args.study in ("view-speed-profiles", "scale"))
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash, "Simulator changed during the run."
     write_csv(args.output / f"{args.study}.csv", rows)
-    if capture:
+    if args.study == "formation":
         formation_figures(args.output, rows, traces)
+    elif args.study == "view-formation":
+        view_formation_figure(args.output / "coursework-view-formation.png", traces)
+    elif args.study == "scale":
+        scale_figure(args.output / "coursework-scale.png", rows)
+    elif args.study == "formation-time":
+        formation_time_figure(args.output / "coursework-formation-time.png", rows)
     elif args.study == "view-speed":
         view_speed_figure(args.output / "coursework-view-speed.png", rows)
+    elif args.study == "view-speed-profiles":
+        view_speed_figure(args.output / "coursework-view-speed-profiles.png", rows, VIEW_SPEED_PROFILES)
+        view_speed_figure(args.output / "coursework-view-speed-living.png", rows,
+                          VIEW_SPEED_PROFILES, "formed_80_living_s")
     elif args.study == "rules" and args.seed is None:
         rules_figure(args.output / "coursework-rules.png", rows)
     elif args.study == "density":
