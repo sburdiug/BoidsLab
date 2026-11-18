@@ -414,6 +414,51 @@ def formation_time_figure(path, rows):
     plt.close(fig)
 
 
+def regime_map(path, rows, planned_per_cell):
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(2, 4, figsize=(11.5, 5.4), layout="constrained")
+    for i, (spawn, speeds) in enumerate(((3, (0.1, 1)), (30, (1, 2)))):
+        for j, cohesion in enumerate((1, 0.25)):
+            views = (spawn / 6, spawn / 2, spawn)
+            cells = [[
+                [r for r in rows if (r["spawn_m"], r["view_m"], r["speed_m_s"], r["cohesion"])
+                 == (spawn, view, speed, cohesion)]
+                for view in views] for speed in speeds]
+            assert all(len(cell) <= planned_per_cell for line in cells for cell in line)
+            for offset, key, cmap in ((0, "stable_80_at_300_s", "Blues"), (2, "survivors", "Greens")):
+                ax = axes[i, j + offset]
+                values = np.array([[mean(r[key] if offset == 0 else r[key] / r["agents"]
+                                          for r in cell) if cell else np.nan for cell in line] for line in cells])
+                ax.set_facecolor("#d7d7d7")
+                im = ax.imshow(values, vmin=0, vmax=1, origin="lower", cmap=cmap, aspect="auto")
+                for y, line in enumerate(cells):
+                    for x, cell in enumerate(line):
+                        label = "—"
+                        if cell:
+                            if offset == 0:
+                                final = sum(r[key] for r in cell)
+                                ever = sum(r["formed_80_s"] is not None for r in cell)
+                                label = f"{ever} → {final:g} / {len(cell)}"
+                            else:
+                                label = f"{values[y, x]:.0%}"
+                        ax.text(x, y, label, ha="center", va="center", fontsize=9,
+                                color="white" if values[y, x] > .65 else "#162235")
+                ax.set(xticks=range(len(views)), xticklabels=[f"{v:g}".replace(".", ",") for v in views],
+                       yticks=range(len(speeds)), yticklabels=[f"{v:g}".replace(".", ",") for v in speeds],
+                       xlabel="Огляд, м", ylabel="Швидкість, м/с" if j == 0 else "")
+                ax.set_title(f"Старт {spawn} м · згуртування {cohesion:g}".replace(".", ","), fontsize=9)
+                if i == 1 and j == 1:
+                    fig.colorbar(im, ax=axes[:, offset:offset+2], orientation="horizontal", shrink=.7,
+                                 label="Виконали умову в останні 3 с" if offset == 0 else "Частка живих на 300 с")
+    valid = len(rows)
+    planned = 24 * planned_per_cell
+    fig.suptitle(f"Формування й виживаність до 300 с\nЗаплановано {planned} · валідні {valid} · "
+                 f"без валідного результату {planned - valid}", fontsize=12)
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
 def view_speed_figure(path, rows, profiles=PROFILES, metric="formed_80_s"):
     import matplotlib.pyplot as plt
 
@@ -610,6 +655,7 @@ def main():
         scale_figure(args.output / "coursework-scale.png", rows)
     elif args.study == "formation-time":
         formation_time_figure(args.output / "coursework-formation-time.png", rows)
+        regime_map(args.output / "coursework-regime-map.png", rows, 1 if args.seed is not None else len(SEEDS))
     elif args.study == "view-speed":
         view_speed_figure(args.output / "coursework-view-speed.png", rows)
     elif args.study == "view-speed-profiles":
