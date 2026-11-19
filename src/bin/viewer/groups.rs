@@ -15,6 +15,8 @@ impl App {
         }) {
             Ok(world) => {
                 self.world = world;
+                self.experiment_horizon = None;
+                self.recipe_name = None;
                 self.playback.reset();
                 self.markers.clear();
                 self.selected = None;

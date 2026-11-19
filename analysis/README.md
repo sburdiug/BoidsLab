@@ -76,6 +76,16 @@ Close-approach thresholds are dimensionless: `(center distance - radius_i - radi
 
 ## Українська вижимка: нові показники
 
+Run the bundled A/B recipes from `analysis/`:
+
+```powershell
+python -m swarm_analysis run experiments/paired-recipes.json --binary ../target/release/simulation.exe --output ../work/analysis/paired-recipes --timeout 60
+```
+
+Recipe cases use a manifest-relative `experiment` path with empty `args` and `grid`. Each result keeps the copied recipe, expected horizon, recipe and binary hashes, analysis version, and Git revision and dirty state when available. The launcher records the binary hash with origin marked unknown. Analysis settings, including the graph link radius, remain in the runner metadata.
+
+The general analyzer evaluates formation against 80% of the living population. By that criterion Demo B forms at 5.4 s. The coursework command `python analysis/coursework.py paired` uses 80% of the initial population for its headline result. Demo B finishes with 60 of the initial 80 agents and does not meet that criterion.
+
 Analysis version 5 adds `largest_component_initial_fraction` to the frame CSV. The existing `largest_component_fraction` uses the living count. With no survivors, the first is zero for a nonempty starting group and the second is undefined.
 
 For complete Free Boids traces, the analysis summary reports `formed_at_end`, `condition_longest_s` and `condition_time_fraction`. They use the existing living-population criterion. The duration measures use the condition before the 3-second confirmation and assign each interval to its left frame. Coursework `link-sensitivity` reports these duration measures for 80% of the **initial** composition, and labels both component fractions in its CSV.

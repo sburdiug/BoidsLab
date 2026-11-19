@@ -81,9 +81,15 @@ impl App {
                 SELECTED,
             );
         }
-        let enabled = self.playback.state() != PlaybackState::Stopped && self.error.is_none();
+        let at_horizon = self
+            .experiment_horizon
+            .is_some_and(|end| self.world.steps() >= end);
+        let enabled =
+            self.playback.state() != PlaybackState::Stopped && self.error.is_none() && !at_horizon;
         let run_label = if self.playback.state() == PlaybackState::Running {
             "Pause [F5]"
+        } else if at_horizon {
+            "Horizon reached"
         } else {
             "Run [F5]"
         };

@@ -14,7 +14,7 @@ def load_manifest(path):
         raise ValueError("invalid manifest header")
     names = set()
     for case in data["cases"]:
-        if not {"name", "args", "grid"} <= case.keys() or set(case) - {"name", "args", "grid", "scene"}:
+        if not {"name", "args", "grid"} <= case.keys() or set(case) - {"name", "args", "grid", "scene", "experiment"}:
             raise ValueError("invalid case fields")
         name = case["name"]
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name in names:
@@ -23,8 +23,12 @@ def load_manifest(path):
         grid, args = case["grid"], case["args"]
         if not isinstance(grid, dict) or not isinstance(args, list) or not all(isinstance(a, str) for a in args):
             raise ValueError("invalid grid or args")
-        if any(x in args for x in ("--trace", "--scene", "--trace-every")):
-            raise ValueError("trace and scene flags are managed by the runner")
+        if any(x in args for x in ("--trace", "--scene", "--trace-every", "--experiment")):
+            raise ValueError("trace, scene and experiment flags are managed by the runner")
+        experiment = case.get("experiment")
+        if "experiment" in case and (not isinstance(experiment, str) or not experiment
+                                     or case.get("scene") or args or grid):
+            raise ValueError("an experiment case requires a recipe path and empty args/grid without a scene")
         used = set()
         for token in args:
             match = TOKEN.fullmatch(token)
@@ -44,4 +48,5 @@ def load_manifest(path):
             params = dict(zip(keys, values))
             expanded = [str(params[m.group(1)]) if (m := TOKEN.fullmatch(a)) else a for a in args]
             scene = (path.parent / case["scene"]).resolve() if case.get("scene") else None
-            yield {"name": name, "params": params, "args": expanded, "scene": scene}
+            yield {"name": name, "params": params, "args": expanded, "scene": scene,
+                   "experiment": (path.parent / experiment).resolve() if experiment else None}

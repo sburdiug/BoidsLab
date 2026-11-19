@@ -9,6 +9,37 @@ use macroquad::prelude::*;
 use rust_playground::simulation::Route;
 
 #[test]
+fn experiment_open_preserves_current_world_on_error_and_uses_the_recipe_horizon() {
+    use rust_playground::simulation::Experiment;
+    let mut recipe =
+        Experiment::parse(include_str!("../../../analysis/experiments/paired-a.boids")).unwrap();
+    recipe.spawn.center = [12.0, -7.0];
+    let settings = Settings::default();
+    let mut app = super::App::from_world(settings, recipe.build().unwrap(), Vec2::ZERO);
+    app.world.step().unwrap();
+    let mut invalid = recipe.clone();
+    invalid.config.speed = f64::NAN;
+    assert!(app.open_experiment(invalid).is_err());
+    assert_eq!(app.world.steps(), 1);
+    assert_eq!(app.experiment_horizon, None);
+
+    let expected = recipe.build().unwrap();
+    app.open_experiment(recipe.clone()).unwrap();
+    assert_eq!(app.world.agents(), expected.agents());
+    assert_eq!(app.settings.config().unwrap(), recipe.config);
+    assert_eq!(app.experiment_horizon, Some(recipe.steps));
+    assert_eq!(app.camera, recipe.spawn.center);
+    assert_eq!(app.recipe_name.as_deref(), Some(recipe.name.as_str()));
+    app.playback.toggle();
+    app.playback.frame_until(1.0, &mut app.world, 2).unwrap();
+    assert_eq!(app.world.steps(), 2);
+    assert_eq!(
+        app.playback.state(),
+        rust_playground::playback::PlaybackState::Paused
+    );
+}
+
+#[test]
 fn scene_tools_validate_properties_and_restart_preserves_the_scene_and_route() {
     let settings = Settings::default();
     let mut world = settings.build().unwrap();

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "name": "paired-recipes",
+  "cases": [
+    {"name": "speed_a", "args": [], "grid": {}, "experiment": "paired-a.boids"},
+    {"name": "speed_b", "args": [], "grid": {}, "experiment": "paired-b.boids"}
+  ]
+}

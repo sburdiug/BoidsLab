@@ -66,6 +66,11 @@ pub(crate) struct App {
     object_properties: ObjectProperties,
     preset_path: String,
     preset_status: String,
+    recipe_tab: bool,
+    recipe_path: String,
+    recipe_name: Option<String>,
+    recipe_steps: String,
+    experiment_horizon: Option<u64>,
     selected_object: Option<ObjectId>,
     pending_object: Option<PendingObject>,
     draft_route: Vec<[f64; 2]>,
@@ -129,6 +134,11 @@ impl App {
             object_properties: ObjectProperties::default(),
             preset_path: "scene.swarm".into(),
             preset_status: String::new(),
+            recipe_tab: false,
+            recipe_path: "experiment.boids".into(),
+            recipe_name: None,
+            recipe_steps: "600".into(),
+            experiment_horizon: None,
             selected_object: None,
             pending_object: None,
             draft_route: Vec::new(),
@@ -200,10 +210,11 @@ impl App {
         }
         self.draw_canvas(ctx);
         self.draw_overlays(ctx);
-        if let Err(e) = self
-            .playback
-            .frame(get_frame_time() as f64, &mut self.world)
-        {
+        if let Err(e) = self.playback.frame_until(
+            get_frame_time() as f64,
+            &mut self.world,
+            self.experiment_horizon.unwrap_or(u64::MAX),
+        ) {
             self.error = Some(e.to_string());
         }
     }

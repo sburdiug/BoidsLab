@@ -418,6 +418,8 @@ python analysis/coursework.py scale --output work/analysis/scale-reproduced
 
 Команда `python analysis/coursework.py paired --output work/analysis/paired-reproduced` створює синхронні рисунки, CSV, дві повні траси `speed-0.1/trace.jsonl` і `speed-0.15/trace.jsonl` та хеш виконуваного файла.
 
+Для відкриття тих самих початкових умов у GUI використовуйте **Preset → Experiment → Demo A / Demo B**. Рецепти можна запускати через CLI або передати аналізатору разом із маніфестом. [Відтворення за рецептами](../analysis/README.md)
+
 ## Джерела
 
 1. Reynolds C. W. *Flocks, Herds, and Schools: A Distributed Behavioral Model*. SIGGRAPH, 1987, с. 25–34. [Текст статті](https://my.eng.utah.edu/~cs6660/Papers/p25-reynolds.pdf).

@@ -1,4 +1,4 @@
-use rust_playground::simulation::{Command, Route, ScenePreset, Simulation};
+use rust_playground::simulation::{Command, Experiment, Route, ScenePreset, Simulation};
 use std::{
     env,
     error::Error,
@@ -15,6 +15,38 @@ use options::{HELP, Options};
 use output::write_snapshot;
 
 fn run() -> Result<(), Box<dyn Error>> {
+    let mut args = env::args().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--experiment") {
+        args.next();
+        let recipe = Experiment::load(args.next().ok_or("missing experiment path")?)?;
+        let (mut trace_path, mut trace_every) = (None, None);
+        while let Some(flag) = args.next() {
+            match flag.as_str() {
+                "--trace" if trace_path.is_none() => {
+                    trace_path = Some(args.next().ok_or("missing trace path")?)
+                }
+                "--trace-every" if trace_every.is_none() => {
+                    let interval = args
+                        .next()
+                        .ok_or("missing trace interval")?
+                        .parse::<u64>()?;
+                    if interval == 0 {
+                        return Err("trace interval must be positive".into());
+                    }
+                    trace_every = Some(interval);
+                }
+                _ => return Err(format!("{flag} is not valid with --experiment").into()),
+            }
+        }
+        return run_world(
+            recipe.build()?,
+            recipe.steps,
+            recipe.spawn.seed,
+            recipe.spawn.radius,
+            trace_path,
+            trace_every.unwrap_or(1),
+        );
+    }
     let Some(Options {
         groups,
         interactions,
@@ -32,7 +64,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         trace_path,
         trace_every,
         scene_path,
-    }) = Options::parse(env::args().skip(1))?
+    }) = Options::parse(args)?
     else {
         io::stdout().write_all(HELP.as_bytes())?;
         return Ok(());
@@ -116,6 +148,17 @@ fn run() -> Result<(), Box<dyn Error>> {
     for (source, target, mode) in interactions {
         world.set_interaction(source, target, mode)?;
     }
+    run_world(world, steps, seed, spawn_radius, trace_path, trace_every)
+}
+
+fn run_world(
+    mut world: Simulation,
+    steps: u64,
+    seed: u64,
+    spawn_radius: f64,
+    trace_path: Option<String>,
+    trace_every: u64,
+) -> Result<(), Box<dyn Error>> {
     let mut trace = trace_path
         .map(|path| {
             OpenOptions::new()
@@ -141,7 +184,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     for _ in 0..steps {
         world.step()?;
         if let Some(out) = &mut trace
-            && (world.steps() % trace_every == 0 || world.steps() == steps)
+            && (world.steps().is_multiple_of(trace_every) || world.steps() == steps)
         {
             write_snapshot(
                 out,

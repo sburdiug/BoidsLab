@@ -40,7 +40,7 @@ def iter_run(directory, expected_steps=None, trace_every=None):
         meta = strict_json(meta_path.read_text(encoding="utf-8"))
         if meta.get("exit_code") != 0 or meta.get("process_status", meta.get("status")) in ("timeout", "process_failed", "interrupted", "setup_failed"):
             raise InvalidOutput("process did not finish successfully")
-        expected_steps = option(meta["argv"], "--steps", 100) if expected_steps is None else expected_steps
+        expected_steps = meta.get("expected_steps", option(meta["argv"], "--steps", 100)) if expected_steps is None else expected_steps
         trace_every = option(meta["argv"], "--trace-every", 1) if trace_every is None else trace_every
     summary = strict_json((directory / "stdout.json").read_text(encoding="utf-8"))
     horizon = summary["steps"] if expected_steps is None else expected_steps

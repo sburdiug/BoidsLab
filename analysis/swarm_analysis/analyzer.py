@@ -45,7 +45,7 @@ def analyze(path, expected_steps=None, component_radius=None):
             raise ValueError("component radius must be positive and finite")
         meta["analysis_settings"] = {"component_radius_m": component_radius}
         if expected_steps is None and has_metadata:
-            expected_steps = option(meta["argv"], "--steps", 100)
+            expected_steps = meta.get("expected_steps", option(meta["argv"], "--steps", 100))
         # shortcut: standalone traces without metadata use their final summary's horizon.
         horizon = expected_steps if expected_steps is not None else strict_json((path / "stdout.json").read_text())["steps"]
         interval = option(meta.get("argv", []), "--trace-every", 1)

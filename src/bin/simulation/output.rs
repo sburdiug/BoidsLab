@@ -1,6 +1,6 @@
 use rust_playground::simulation::{
-    AgentState, Command, Config, EventKind, NoiseZone, Rectangle, Route, Simulation, SpawnConfig,
-    WindZone,
+    AgentState, Command, Config, EventKind, MODEL_VERSION, NoiseZone, Rectangle, Route, Simulation,
+    SpawnConfig, WindZone,
 };
 use std::{error::Error, io::Write};
 
@@ -154,7 +154,7 @@ pub(super) fn write_snapshot(
     let states = |s| world.agents().iter().filter(|a| a.state() == s).count();
     write!(
         out,
-        "{{\"model\":\"boids-2d-v14\",\"schema_version\":2,\"event_scope\":\"{}\",\"units\":{{\"length\":\"m\",\"time\":\"s\",\"speed\":\"m/s\"}},\"completion_reason\":\"{reason}\",\"steps\":{},\"time\":{},\"initial_agents\":{count},\"moving\":{},\"arrived\":{},\"terminated\":{},\"legacy\":{{\"seed\":{seed},\"spawn_radius\":{spawn_radius},\"config\":",
+        "{{\"model\":\"{MODEL_VERSION}\",\"schema_version\":2,\"event_scope\":\"{}\",\"units\":{{\"length\":\"m\",\"time\":\"s\",\"speed\":\"m/s\"}},\"completion_reason\":\"{reason}\",\"steps\":{},\"time\":{},\"initial_agents\":{count},\"moving\":{},\"arrived\":{},\"terminated\":{},\"legacy\":{{\"seed\":{seed},\"spawn_radius\":{spawn_radius},\"config\":",
         if full_history {
             "full_history"
         } else {

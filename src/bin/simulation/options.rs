@@ -10,6 +10,7 @@ Distances are metres, time seconds, and speeds metres per second.
 
   --empty                     Start with no agents
   --scene PATH                Load a reusable environment preset
+  --experiment PATH           Run a seeded Free Boids recipe (first flag; only trace options may follow)
   --group X Y N R SEED MODE    Add a group; MODE: boids (repeatable)
   --interaction A B MODE      Directed policy: react, avoid, ignore (repeatable)
   --rectangle X Y W H         Rectangular obstacle; repeatable, world X/Y dimensions

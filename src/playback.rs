@@ -106,6 +106,15 @@ impl Playback {
     }
 
     pub fn frame(&mut self, elapsed: f64, world: &mut Simulation) -> Result<(), SimulationError> {
+        self.frame_until(elapsed, world, u64::MAX)
+    }
+
+    pub fn frame_until(
+        &mut self,
+        elapsed: f64,
+        world: &mut Simulation,
+        horizon: u64,
+    ) -> Result<(), SimulationError> {
         if self.state != PlaybackState::Running {
             return Ok(());
         }
@@ -119,6 +128,10 @@ impl Playback {
         let started = Instant::now();
         // One step is indivisible; yield between steps so backlog cannot monopolize the UI.
         for _ in 0..8 {
+            if world.steps() >= horizon {
+                self.reset();
+                break;
+            }
             if self.accumulator + dt * 1e-9 < dt {
                 break;
             }
@@ -128,6 +141,10 @@ impl Playback {
             if let Err(error) = world.step() {
                 self.reset();
                 return Err(error);
+            }
+            if world.steps() == horizon {
+                self.reset();
+                break;
             }
             self.accumulator = (self.accumulator - dt).max(0.0);
             if started.elapsed() >= Duration::from_millis(8) {

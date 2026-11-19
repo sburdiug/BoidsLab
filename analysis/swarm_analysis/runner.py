@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -54,8 +55,23 @@ def run(manifest, binary, output, timeout, trace_every=1, component_radius=1.0):
         phase = "setup"
         try:
             scene_bytes = case["scene"].read_bytes() if case["scene"] else b""
+            experiment = case.get("experiment")
+            recipe_bytes = b""
+            if experiment:
+                with experiment.open("rb") as source:
+                    recipe_bytes = source.read(8193)
+                if len(recipe_bytes) > 8192:
+                    raise ValueError("experiment recipe is too large")
+                # The simulator validates the full recipe. The runner needs only the declared horizon.
+                lines = recipe_bytes.decode("utf-8").splitlines()
+                if len(lines) < 3 or re.fullmatch(r"steps \+?[0-9]+", lines[2]) is None:
+                    raise ValueError("missing experiment horizon")
+                meta["expected_steps"] = int(lines[2].removeprefix("steps "))
+                meta["experiment_sha256"] = digest(recipe_bytes)
+                (folder / "experiment.boids").write_bytes(recipe_bytes)
+                args += ["--experiment", str(folder / "experiment.boids")]
             meta["scene_sha256"] = digest(scene_bytes) if case["scene"] else None
-            meta["run_hash"] = digest(json.dumps([case["name"], case["args"], case["params"], binary_hash, digest(scene_bytes), trace_every, ANALYSIS_VERSION], sort_keys=True).encode())
+            meta["run_hash"] = digest(json.dumps([case["name"], case["args"], case["params"], binary_hash, digest(recipe_bytes if experiment else scene_bytes), trace_every, ANALYSIS_VERSION], sort_keys=True).encode())
             if case["scene"]:
                 (folder / "scene.swarm").write_bytes(scene_bytes)
                 args += ["--scene", str(folder / "scene.swarm")]
