@@ -36,6 +36,10 @@ SEEDS = (7, 42, 99, 123, 2026, 31415)
 FORMATION_SEEDS = (101, 223, 271, 619, 777, 941, 1777, 3037, 4096, 8191, 16180, 65521)
 VALIDATION_SEEDS = (46127, 89387, 110503, 174721, 247247, 312319, 391271, 432451,
                     553303, 627449, 751567, 994733)
+TRANSFER_SEEDS = (17011, 27011, 37003, 47017)
+TRANSFER_PROFILES = ((20, 3, 1), (4, 2, 0.75), (10, 1, 3))
+TRANSFER_SPEEDS = (0.2, 0.6)
+TRANSFER_TURNS = (0.05, 0.20)
 VALIDATION_CELLS = ((3, .5, .1, 1), (3, 3, .1, 1), (30, 15, 1, 1),
                     (30, 30, 1, 1), (30, 30, 1, .25))
 SNAPSHOT_SECONDS = (0, 1, 3, 5, 6, 60)
@@ -68,6 +72,8 @@ class Case(NamedTuple):
     dt_s: float | None = None
     link_m: float | None = None
     snapshots_s: tuple | None = None
+    turn_response: float | None = None
+    checkpoints_s: tuple[int, ...] | None = None
 
 
 def view_speed_cases():
@@ -130,6 +136,28 @@ def validation_cases():
         yield Case(80, spawn, view, speed, 20, 3, cohesion, seed, horizon_s=300)
 
 
+def parameter_transfer_cases():
+    assert len(set(TRANSFER_SEEDS)) == 4
+    assert set(TRANSFER_SEEDS).isdisjoint((*SEEDS, *FORMATION_SEEDS, *VALIDATION_SEEDS))
+    cases = [
+        Case(agents, spawn, 0.75 * spawn, speed, *weights, seed, horizon_s=150, link_m=LINK,
+             turn_response=turn)
+        for agents, spawn, speed, turn, weights, seed in itertools.product(
+            (24, 48), (5, 12), TRANSFER_SPEEDS, TRANSFER_TURNS, TRANSFER_PROFILES, TRANSFER_SEEDS)
+    ]
+    assert len(cases) == len(set(cases)) == 192
+    return cases
+
+
+def parameter_transfer_long_cases():
+    cases = [case._replace(horizon_s=300, checkpoints_s=(150, 300))
+             for case in parameter_transfer_cases()
+             if case.agents == 24 and case.turn_response == 0.20
+             and (case.separation, case.alignment, case.cohesion) == TRANSFER_PROFILES[0]]
+    assert len(cases) == 16
+    return cases
+
+
 def time_step_cases():
     for (spawn, view, speed, horizon), dt, seed in itertools.product(
             ((3, 3, 0.1, 60), (3, 3, 0.15, 60), (30, 15, 1, 180)),
@@ -182,7 +210,8 @@ def adjacency(positions, radius):
 def trial(case, binary, output, capture=False, proximity=False, compare_living=False, keep_trace=False):
     separation_radius = SEPARATION if case.separation_radius_m is None else case.separation_radius_m
     dt = DT if case.dt_s is None else case.dt_s
-    config = {"dt": dt, "body_radius": BODY, "separation_radius": separation_radius, "turn_response": TURN,
+    turn_response = TURN if case.turn_response is None else case.turn_response
+    config = {"dt": dt, "body_radius": BODY, "separation_radius": separation_radius, "turn_response": turn_response,
               "neighbor_radius": case.view_m, "speed": case.speed_m_s,
               "separation_weight": case.separation, "alignment_weight": case.alignment,
               "cohesion_weight": case.cohesion}
@@ -217,7 +246,10 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
     previous_pairs = {factor: set() for factor in PROXIMITY_MULTIPLIERS}
     episodes = dict.fromkeys(PROXIMITY_MULTIPLIERS, 0)
     checkpoints = {}
-    checkpoint_steps = LONG_CHECKPOINT_STEPS if case.horizon_s == LONG_CHECKPOINTS[-1] else {}
+    if case.checkpoints_s is not None:
+        checkpoint_steps = {round(time / config["dt"]): time for time in case.checkpoints_s}
+    else:
+        checkpoint_steps = LONG_CHECKPOINT_STEPS if case.horizon_s == LONG_CHECKPOINTS[-1] else {}
     snapshot_steps = (SNAPSHOT_STEPS if case.snapshots_s is None
                       else {round(t / config["dt"]) for t in case.snapshots_s})
     for frame in iter_run(folder, expected_steps=steps, trace_every=1):
@@ -271,7 +303,7 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
 
     raw = strict_json((folder / "stdout.json").read_text(encoding="utf-8"))
     parameters = {key: value for key, value in case._asdict().items()
-                  if value is not None and key != "snapshots_s"}
+                  if value is not None and key not in ("snapshots_s", "checkpoints_s")}
     result = {**parameters, "initial_with_neighbors": seen, "initial_view_component": view_component,
               "peak_polarization": peak_polarization, "peak_aligned_component": best_aligned_component,
               "survivors": living, "largest_component": largest, "polarization": polarization,
@@ -822,15 +854,63 @@ def density_figure(path, rows):
     plt.close(fig)
 
 
+def parameter_transfer_figure(path, rows):
+    import matplotlib.pyplot as plt
+
+    grouped = {}
+    for row in rows:
+        weights = (row["separation"], row["alignment"], row["cohesion"])
+        key = (row["agents"], row["spawn_m"], row["speed_m_s"], row["turn_response"], weights)
+        grouped.setdefault(key, []).append(row)
+    seeds = sorted({row["seed"] for row in rows})
+    settings = tuple(itertools.product(TRANSFER_SPEEDS, TRANSFER_TURNS))
+    cmap = plt.get_cmap("cividis")
+    fig, axes = plt.subplots(2, 2, figsize=(9.4, 5.9), sharex=True, sharey=True)
+    fig.subplots_adjust(top=0.78, bottom=0.19, left=0.19, right=0.83, wspace=0.16, hspace=0.46)
+    for ax, (agents, spawn) in zip(axes.flat, itertools.product((24, 48), (5, 12))):
+        values = np.empty((len(settings), len(TRANSFER_PROFILES)))
+        for i, (speed, turn) in enumerate(settings):
+            for j, weights in enumerate(TRANSFER_PROFILES):
+                cell = grouped[(agents, spawn, speed, turn, weights)]
+                assert sorted(row["seed"] for row in cell) == seeds
+                values[i, j] = mean(row["largest_component_initial_fraction"] for row in cell)
+        image = ax.imshow(values, cmap=cmap, vmin=0, vmax=1, aspect="auto")
+        ax.set_title(f"N = {agents} · R₀ = {spawn} м", fontsize=11, pad=8)
+        ax.set_xticks(range(len(TRANSFER_PROFILES)), ["20 / 3 / 1", "4 / 2 / 0,75", "10 / 1 / 3"])
+        ax.set_yticks(range(len(settings)),
+                      [f"{speed:.1f}  /  {turn:.2f}".replace(".", ",") for speed, turn in settings])
+        ax.tick_params(axis="both", length=0, pad=7)
+        for (i, j), fraction in np.ndenumerate(values):
+            red, green, blue, _ = cmap(fraction)
+            brightness = 0.299 * red + 0.587 * green + 0.114 * blue
+            ax.text(j, i, f"{fraction:.1%}".replace(".", ","), ha="center", va="center",
+                    color="black" if brightness > 0.46 else "white", fontsize=11)
+    fig.suptitle("Найбільша зв’язна компонента через 150 с", y=0.97, fontsize=17, fontweight="bold")
+    seed_text = ", ".join(map(str, seeds))
+    fig.text(0.5, 0.867, f"Середня частка початкової кількості N · запусків у комірці — {len(seeds)}\n"
+             f"Однакові початкові числа генератора для всіх профілів ({seed_text})",
+             ha="center", fontsize=10)
+    fig.text(0.052, 0.49, "Швидкість (м/с) / коефіцієнт повороту μ", ha="center", va="center",
+             rotation=90, fontsize=10)
+    fig.text(0.51, 0.10, "Ваги правил (розділення / вирівнювання / згуртування)", ha="center", fontsize=10)
+    color_axis = fig.add_axes([0.86, 0.19, 0.022, 0.59])
+    colorbar = fig.colorbar(image, cax=color_axis, ticks=np.linspace(0, 1, 5), format="{x:.0%}")
+    colorbar.ax.tick_params(labelsize=9)
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
 def main():
     cases = {"view-speed": view_speed_cases, "view-speed-profiles": view_speed_profile_cases,
              "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
              "formation": formation_cases, "rules": rule_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
              "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases,
-             "stories": story_cases, "paired": paired_cases, "validation": validation_cases}
+             "stories": story_cases, "paired": paired_cases, "validation": validation_cases,
+             "parameter-transfer": parameter_transfer_cases, "parameter-transfer-long": parameter_transfer_long_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
-                   "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS}
+                   "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS,
+                   "parameter-transfer": TRANSFER_SEEDS, "parameter-transfer-long": TRANSFER_SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study", choices=cases)
     parser.add_argument("--binary", type=Path,
@@ -850,6 +930,9 @@ def main():
                              compare_living=args.study in ("view-speed-profiles", "scale"),
                              keep_trace=args.study == "paired")
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash, "Simulator changed during the run."
+    if args.study in ("parameter-transfer", "parameter-transfer-long"):
+        for row in rows:
+            row["survival_fraction"] = row["survivors"] / row["agents"]
     write_csv(args.output / f"{args.study}.csv", rows)
     if args.study == "formation":
         formation_figures(args.output, rows, traces)
@@ -866,6 +949,8 @@ def main():
         regime_map(args.output / "coursework-regime-map.png", rows, 1 if args.seed is not None else len(SEEDS))
     elif args.study == "validation":
         validation_outputs(args.output, rows, binary)
+    elif args.study == "parameter-transfer":
+        parameter_transfer_figure(args.output / "coursework-parameter-transfer.png", rows)
     elif args.study == "view-speed":
         view_speed_figure(args.output / "coursework-view-speed.png", rows)
     elif args.study == "view-speed-profiles":
