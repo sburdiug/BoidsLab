@@ -26,7 +26,6 @@ from swarm_analysis.reader import iter_run, strict_json
 DT = 0.1
 STEPS = 600
 LONG_CHECKPOINTS = (60, 120, 180, 300)
-LONG_CHECKPOINT_STEPS = {round(time / DT): time for time in LONG_CHECKPOINTS}
 BODY = 0.1
 SEPARATION = 0.3
 TURN = 0.1
@@ -165,6 +164,12 @@ def time_step_cases():
         yield Case(80, spawn, view, speed, *REFERENCE[4:], seed, horizon_s=horizon, dt_s=dt)
 
 
+def time_step_long_cases():
+    for case in time_step_cases():
+        if case.horizon_s == 180:
+            yield case._replace(horizon_s=300, checkpoints_s=(60, 180, 300))
+
+
 def link_sensitivity_cases():
     for (spawn, view, speed), link, seed in itertools.product(
             ((3, 3, 0.1), (30, 15, 1)), (0.5, 1, 2), SEEDS[:3]):
@@ -246,10 +251,10 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
     previous_pairs = {factor: set() for factor in PROXIMITY_MULTIPLIERS}
     episodes = dict.fromkeys(PROXIMITY_MULTIPLIERS, 0)
     checkpoints = {}
-    if case.checkpoints_s is not None:
-        checkpoint_steps = {round(time / config["dt"]): time for time in case.checkpoints_s}
-    else:
-        checkpoint_steps = LONG_CHECKPOINT_STEPS if case.horizon_s == LONG_CHECKPOINTS[-1] else {}
+    checkpoint_times = case.checkpoints_s
+    if checkpoint_times is None:
+        checkpoint_times = LONG_CHECKPOINTS if case.horizon_s == LONG_CHECKPOINTS[-1] else ()
+    checkpoint_steps = {round(time / config["dt"]): time for time in checkpoint_times}
     snapshot_steps = (SNAPSHOT_STEPS if case.snapshots_s is None
                       else {round(t / config["dt"]) for t in case.snapshots_s})
     for frame in iter_run(folder, expected_steps=steps, trace_every=1):
@@ -285,6 +290,7 @@ def measure(case, config, folder, steps, capture, proximity, compare_living):
             update_formation(state, row, 1, initial_fraction=threshold / 100)
         if frame["steps"] in checkpoint_steps:
             time = checkpoint_steps[frame["steps"]]
+            assert math.isclose(frame["time"], time, rel_tol=0, abs_tol=1e-8), case
             start = formation[80]["formation_start"]
             checkpoints[f"survivors_{time}_s"] = living
             checkpoints[f"largest_component_{time}_s"] = largest
@@ -517,6 +523,45 @@ def paired_figure(path, traces):
         ax.set(xlim=(0, case.horizon_s), title=f"{case.speed_m_s:g} м/с".replace(".", ","))
     fig.suptitle("Два запуски з початку · seed 619 · старт і огляд 3 м", fontsize=12)
     fig.legend(*ax.get_legend_handles_labels(), loc="outside lower center", ncol=3, fontsize=8)
+    fig.savefig(path, dpi=180)
+    plt.close(fig)
+
+
+def check_time_step_history(rows):
+    with (ROOT / "docs" / "experiments" / "time-step.csv").open(encoding="utf-8", newline="") as source:
+        history = {(float(row["dt_s"]), int(row["seed"])): row for row in csv.DictReader(source)
+                   if int(row["horizon_s"]) == 180}
+    assert len(rows) == len(history) == 9
+    for row in rows:
+        key = (row["dt_s"], row["seed"])
+        previous = history[key]
+        for field in ("survivors", "largest_component"):
+            assert row[f"{field}_180_s"] == int(previous[field]), (key, field)
+        for threshold in THRESHOLDS:
+            field = f"formed_{threshold}_s"
+            time = row[field]
+            at_180 = time if time is not None and time <= 180 else None
+            assert at_180 == (float(previous[field]) if previous[field] else None), (key, field)
+
+
+def time_step_long_figure(path, traces):
+    import matplotlib.pyplot as plt
+
+    trials = [(case, curve) for case, (curve, _) in traces.items() if case.seed == 99]
+    fig, axes = plt.subplots(3, 1, figsize=(9, 6.3), sharex=True, sharey=True, layout="constrained")
+    for ax, (case, curve) in zip(axes, trials, strict=True):
+        times = [row["time_s"] for row in curve]
+        ax.plot(times, [row["largest_component"] for row in curve], color="#007d72", lw=1.6,
+                label="Найбільша компонента")
+        ax.plot(times, [row["survivors"] for row in curve], color="#2563a3", lw=1.3, ls="--", label="Живі")
+        ax.axhline(64, color="#626870", lw=1, ls=":", label="Поріг 80% (64 агенти)")
+        ax.axvline(180, color="#626870", lw=0.8, ls=":")
+        ax.set(title=f"Крок {case.dt_s:g} с".replace(".", ","), ylabel="Агентів",
+               xlim=(0, 300), ylim=(0, 84), xticks=range(0, 301, 60), yticks=(0, 20, 40, 64, 80))
+        ax.grid(axis="y", alpha=0.16)
+    axes[-1].set_xlabel("Час, с")
+    fig.suptitle("Збирання рою за трьох кроків часу · seed 99")
+    fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncol=3)
     fig.savefig(path, dpi=180)
     plt.close(fig)
 
@@ -905,7 +950,8 @@ def main():
              "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
              "formation": formation_cases, "rules": rule_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
-             "time-step": time_step_cases, "link-sensitivity": link_sensitivity_cases,
+             "time-step": time_step_cases, "time-step-long": time_step_long_cases,
+             "link-sensitivity": link_sensitivity_cases,
              "stories": story_cases, "paired": paired_cases, "validation": validation_cases,
              "parameter-transfer": parameter_transfer_cases, "parameter-transfer-long": parameter_transfer_long_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
@@ -922,7 +968,7 @@ def main():
         parser.error(f"--seed {args.seed} is unavailable for {args.study}")
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
-    capture = args.study in ("formation", "view-formation", "stories", "paired")
+    capture = args.study in ("formation", "view-formation", "stories", "paired", "time-step-long")
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     rows, traces = run_cases((case for case in cases[args.study]()
                               if args.seed is None or case.seed == args.seed), binary, args.output,
@@ -933,6 +979,10 @@ def main():
     if args.study in ("parameter-transfer", "parameter-transfer-long"):
         for row in rows:
             row["survival_fraction"] = row["survivors"] / row["agents"]
+    if args.study == "time-step-long":
+        check_time_step_history(rows)
+        for row, (curve, _) in zip(rows, traces.values(), strict=True):
+            row["components_300_s"] = curve[-1]["components"]
     write_csv(args.output / f"{args.study}.csv", rows)
     if args.study == "formation":
         formation_figures(args.output, rows, traces)
@@ -942,6 +992,8 @@ def main():
         story_figures(args.output, traces)
     elif args.study == "paired":
         paired_figure(args.output / "coursework-paired.png", traces)
+    elif args.study == "time-step-long":
+        time_step_long_figure(args.output / "coursework-time-step-long.png", traces)
     elif args.study == "scale":
         scale_figure(args.output / "coursework-scale.png", rows)
     elif args.study == "formation-time":
