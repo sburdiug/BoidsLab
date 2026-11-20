@@ -159,6 +159,14 @@ def parameter_transfer_long_cases():
     return cases
 
 
+def parameter_transfer_confirmation_cases():
+    templates = (case for case in parameter_transfer_cases()
+                 if (case.agents, case.spawn_m, case.speed_m_s, case.seed) == (48, 12, 0.6, TRANSFER_SEEDS[0])
+                 and (case.separation, case.alignment, case.cohesion) in TRANSFER_PROFILES[:2])
+    for case, dt, seed in itertools.product(templates, (DT, 0.025), CONFIRMATION_SEEDS):
+        yield case._replace(seed=seed, dt_s=dt)
+
+
 def time_step_cases():
     for (spawn, view, speed, horizon), dt, seed in itertools.product(
             ((3, 3, 0.1, 60), (3, 3, 0.15, 60), (30, 15, 1, 180)),
@@ -607,6 +615,26 @@ def turn_response_pairs(rows):
                 "reference_dt_s": reference["dt_s"], "reference_turn_mode": reference["turn_mode"],
                 **time_step_deltas(row, reference),
             }
+
+
+def parameter_transfer_confirmation_pairs(rows):
+    keys = ("agents", "spawn_m", "view_m", "speed_m_s", "dt_s", "turn_response", "horizon_s", "seed")
+    pairs = {}
+    assert len(rows) == 96
+    for row in rows:
+        key = tuple(row[field] for field in keys)
+        profile = (row["separation"], row["alignment"], row["cohesion"])
+        cell = pairs.setdefault(key, {})
+        assert profile not in cell
+        cell[profile] = row
+    for key, cell in pairs.items():
+        assert set(cell) == set(TRANSFER_PROFILES[:2])
+        reference, candidate = (cell[profile] for profile in TRANSFER_PROFILES[:2])
+        comparison = dict(zip(keys, key, strict=True))
+        delta = candidate["largest_component"] - reference["largest_component"]
+        yield {**comparison, "baseline_largest_component": reference["largest_component"],
+               "candidate_largest_component": candidate["largest_component"],
+               "largest_component_delta_pp": delta * 100 / comparison["agents"]}
 
 
 def time_step_deltas(row, reference):
@@ -1104,7 +1132,8 @@ def main():
              "time-step-speed": time_step_speed_cases,
              "link-sensitivity": link_sensitivity_cases,
              "stories": story_cases, "paired": paired_cases, "validation": validation_cases,
-             "parameter-transfer": parameter_transfer_cases, "parameter-transfer-long": parameter_transfer_long_cases}
+             "parameter-transfer": parameter_transfer_cases, "parameter-transfer-long": parameter_transfer_long_cases,
+             "parameter-transfer-confirmation": parameter_transfer_confirmation_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
                    "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS,
                    "parameter-transfer": TRANSFER_SEEDS, "parameter-transfer-long": TRANSFER_SEEDS}
@@ -1130,9 +1159,11 @@ def main():
                              compare_living=args.study in ("view-speed-profiles", "scale"),
                              keep_trace=args.study == "paired")
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash, "Simulator changed during the run."
-    if args.study in ("parameter-transfer", "parameter-transfer-long"):
+    if args.study in ("parameter-transfer", "parameter-transfer-long", "parameter-transfer-confirmation"):
         for row in rows:
             row["survival_fraction"] = row["survivors"] / row["agents"]
+    if args.study == "parameter-transfer-confirmation":
+        write_csv(args.output / "parameter-transfer-confirmation-pairs.csv", list(parameter_transfer_confirmation_pairs(rows)))
     if args.study == "time-step-long":
         check_time_step_history(rows)
         for row, (curve, _) in zip(rows, traces.values(), strict=True):
