@@ -36,6 +36,8 @@ FORMATION_SEEDS = (101, 223, 271, 619, 777, 941, 1777, 3037, 4096, 8191, 16180, 
 VALIDATION_SEEDS = (46127, 89387, 110503, 174721, 247247, 312319, 391271, 432451,
                     553303, 627449, 751567, 994733)
 TRANSFER_SEEDS = (17011, 27011, 37003, 47017)
+CONFIRMATION_SEEDS = (810001, 810013, 810029, 810041, 810053, 810067,
+                      810079, 810091, 810109, 810121, 810137, 810149)
 TRANSFER_PROFILES = ((20, 3, 1), (4, 2, 0.75), (10, 1, 3))
 TRANSFER_SPEEDS = (0.2, 0.6)
 TRANSFER_TURNS = (0.05, 0.20)
@@ -188,6 +190,29 @@ def turn_response_cases():
         yield case
         if case.dt_s != DT:
             yield case._replace(turn_response=second_matched_turn(case.dt_s))
+
+
+def time_step_confirmation_cases():
+    assert len(set(CONFIRMATION_SEEDS)) == 12
+    assert set(CONFIRMATION_SEEDS).isdisjoint((*SEEDS, *FORMATION_SEEDS, *VALIDATION_SEEDS, *TRANSFER_SEEDS))
+    modes = (case for case in turn_response_cases()
+             if case.seed == SEEDS[0] and (case.dt_s != 0.025 or case.turn_response == TURN))
+    for case, seed in itertools.product(modes, CONFIRMATION_SEEDS):
+        yield case._replace(seed=seed, horizon_s=300, checkpoints_s=(300,))
+
+
+def time_step_anchor_cases():
+    wide_cases = (case for case in validation_cases() if case.spawn_m == 30)
+    for case in itertools.chain(formation_cases(), wide_cases):
+        horizon = case.horizon_s or 60
+        yield case._replace(dt_s=0.025, turn_response=TURN, horizon_s=horizon, checkpoints_s=(horizon,))
+
+
+def time_step_speed_cases():
+    for case in separation_radius_cases():
+        if (case.speed_m_s, case.separation, case.separation_radius_m) == (0.25, 20, SEPARATION):
+            for dt in (DT, 0.025):
+                yield case._replace(dt_s=dt, turn_response=TURN, horizon_s=60, checkpoints_s=(60,))
 
 
 def link_sensitivity_cases():
@@ -576,19 +601,62 @@ def turn_response_pairs(rows):
         if row["turn_mode"] == "second-matched":
             references.append(runs[key + (row["dt_s"], "fixed-per-step")])
         for reference in references:
-            at_end = f"stable_80_at_{row['horizon_s']}_s"
-            time, reference_time = row["formed_80_s"], reference["formed_80_s"]
             yield {
                 **{field: row[field] for field in keys},
                 "dt_s": row["dt_s"], "turn_mode": row["turn_mode"],
                 "reference_dt_s": reference["dt_s"], "reference_turn_mode": reference["turn_mode"],
-                "survival_delta_pp": (row["survivors"] - reference["survivors"]) * 100 / row["agents"],
-                "largest_component_delta_pp": (row["largest_component"] - reference["largest_component"]) * 100 / row["agents"],
-                "contacts_delta": row["contacts"] - reference["contacts"],
-                "formed_80_by_end_delta": int(time is not None) - int(reference_time is not None),
-                "stable_80_at_end_delta": row[at_end] - reference[at_end],
-                "formed_80_delta_s": None if time is None or reference_time is None else round(time - reference_time, 9),
+                **time_step_deltas(row, reference),
             }
+
+
+def time_step_deltas(row, reference):
+    at_end = f"stable_80_at_{row['horizon_s']}_s"
+    time, reference_time = row["formed_80_s"], reference["formed_80_s"]
+    return {
+        "survival_delta_pp": (row["survivors"] - reference["survivors"]) * 100 / row["agents"],
+        "largest_component_delta_pp": (row["largest_component"] - reference["largest_component"]) * 100 / row["agents"],
+        "contacts_delta": row["contacts"] - reference["contacts"],
+        "formed_80_by_end_delta": int(time is not None) - int(reference_time is not None),
+        "stable_80_at_end_delta": row[at_end] - reference[at_end],
+        "formed_80_delta_s": None if time is None or reference_time is None else round(time - reference_time, 9),
+    }
+
+
+def compare_time_step_anchors(rows):
+    keys = ("agents", "spawn_m", "view_m", "speed_m_s", "separation", "alignment", "cohesion", "seed", "horizon_s")
+    baseline = {}
+    for name, horizon, end_field in (("formation", 60, "formed_80_at_end"),
+                                     ("validation", 300, "stable_80_at_300_s")):
+        with (ROOT / "docs" / "experiments" / f"{name}.csv").open(encoding="utf-8", newline="") as source:
+            for previous in csv.DictReader(source):
+                previous.setdefault("horizon_s", horizon)
+                key = tuple(float(previous[field]) for field in keys)
+                assert key not in baseline
+                at_end = f"stable_80_at_{horizon}_s"
+                reference = {field: int(previous[field]) for field in ("survivors", "largest_component", "contacts")}
+                reference[at_end] = int(previous[end_field])
+                time = previous["formed_80_s"]
+                reference["formed_80_s"] = float(time) if time else None
+                baseline[key] = reference
+    assert len(rows) == 60
+    for row in rows:
+        reference = baseline[tuple(row[field] for field in keys)]
+        row.update(reference_dt_s=DT, reference_turn_response=TURN,
+                   **{f"reference_{field}": value for field, value in reference.items()},
+                   **time_step_deltas(row, reference))
+
+
+def check_time_step_speed_history(rows):
+    with (ROOT / "docs" / "experiments" / "separation-radius.csv").open(encoding="utf-8", newline="") as source:
+        history = {int(row["seed"]): row for row in csv.DictReader(source)
+                   if tuple(float(row[key]) for key in ("speed_m_s", "separation", "separation_radius_m"))
+                   == (0.25, 20, SEPARATION)}
+    assert len(rows) == 2 * len(history) == 24
+    for row in rows:
+        if row["dt_s"] == DT:
+            previous = history[row["seed"]]
+            for field in ("survivors", "largest_component", "contacts", *(f"formed_{t}_s" for t in THRESHOLDS)):
+                assert row[field] == (float(previous[field]) if previous[field] else None), (row["seed"], field)
 
 
 def check_turn_response_history(rows):
@@ -1032,6 +1100,8 @@ def main():
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
              "time-step": time_step_cases, "time-step-long": time_step_long_cases,
              "turn-response": turn_response_cases,
+             "time-step-confirmation": time_step_confirmation_cases, "time-step-anchors": time_step_anchor_cases,
+             "time-step-speed": time_step_speed_cases,
              "link-sensitivity": link_sensitivity_cases,
              "stories": story_cases, "paired": paired_cases, "validation": validation_cases,
              "parameter-transfer": parameter_transfer_cases, "parameter-transfer-long": parameter_transfer_long_cases}
@@ -1069,9 +1139,16 @@ def main():
             row["components_300_s"] = curve[-1]["components"]
     if args.study == "turn-response":
         check_turn_response_history(rows)
+    if args.study in ("turn-response", "time-step-confirmation"):
+        if args.study == "time-step-confirmation":
+            assert len(rows) == 96
         for row in rows:
             row["turn_mode"] = turn_mode(row["dt_s"], row["turn_response"])
-        write_csv(args.output / "turn-response-pairs.csv", list(turn_response_pairs(rows)))
+        write_csv(args.output / f"{args.study}-pairs.csv", list(turn_response_pairs(rows)))
+    if args.study == "time-step-anchors":
+        compare_time_step_anchors(rows)
+    if args.study == "time-step-speed":
+        check_time_step_speed_history(rows)
     write_csv(args.output / f"{args.study}.csv", rows)
     if args.study == "formation":
         formation_figures(args.output, rows, traces)
