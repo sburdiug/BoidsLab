@@ -170,6 +170,26 @@ def time_step_long_cases():
             yield case._replace(horizon_s=300, checkpoints_s=(60, 180, 300))
 
 
+def second_matched_turn(dt):
+    return 1 - (1 - TURN) ** (dt / DT)
+
+
+def turn_mode(dt, turn):
+    if dt == DT:
+        return "shared"
+    return "fixed-per-step" if turn == TURN else "second-matched"
+
+
+def turn_response_cases():
+    for case in time_step_cases():
+        if case.speed_m_s == REFERENCE[3]:
+            continue
+        case = case._replace(turn_response=TURN, checkpoints_s=(case.horizon_s,))
+        yield case
+        if case.dt_s != DT:
+            yield case._replace(turn_response=second_matched_turn(case.dt_s))
+
+
 def link_sensitivity_cases():
     for (spawn, view, speed), link, seed in itertools.product(
             ((3, 3, 0.1), (30, 15, 1)), (0.5, 1, 2), SEEDS[:3]):
@@ -542,6 +562,66 @@ def check_time_step_history(rows):
             time = row[field]
             at_180 = time if time is not None and time <= 180 else None
             assert at_180 == (float(previous[field]) if previous[field] else None), (key, field)
+
+
+def turn_response_pairs(rows):
+    keys = ("spawn_m", "view_m", "speed_m_s", "horizon_s", "seed")
+    runs = {tuple(row[field] for field in keys) + (row["dt_s"], row["turn_mode"]): row for row in rows}
+    assert len(runs) == len(rows)
+    for row in rows:
+        if row["dt_s"] == DT:
+            continue
+        key = tuple(row[field] for field in keys)
+        references = [runs[key + (DT, "shared")]]
+        if row["turn_mode"] == "second-matched":
+            references.append(runs[key + (row["dt_s"], "fixed-per-step")])
+        for reference in references:
+            at_end = f"stable_80_at_{row['horizon_s']}_s"
+            time, reference_time = row["formed_80_s"], reference["formed_80_s"]
+            yield {
+                **{field: row[field] for field in keys},
+                "dt_s": row["dt_s"], "turn_mode": row["turn_mode"],
+                "reference_dt_s": reference["dt_s"], "reference_turn_mode": reference["turn_mode"],
+                "survival_delta_pp": (row["survivors"] - reference["survivors"]) * 100 / row["agents"],
+                "largest_component_delta_pp": (row["largest_component"] - reference["largest_component"]) * 100 / row["agents"],
+                "contacts_delta": row["contacts"] - reference["contacts"],
+                "formed_80_by_end_delta": int(time is not None) - int(reference_time is not None),
+                "stable_80_at_end_delta": row[at_end] - reference[at_end],
+                "formed_80_delta_s": None if time is None or reference_time is None else round(time - reference_time, 9),
+            }
+
+
+def check_turn_response_history(rows):
+    with (ROOT / "docs" / "experiments" / "time-step.csv").open(encoding="utf-8", newline="") as source:
+        history = {(float(row["spawn_m"]), float(row["speed_m_s"]), float(row["dt_s"]), int(row["seed"])): row
+                   for row in csv.DictReader(source)}
+    assert len(rows) == 30
+    for row in rows:
+        dt, turn = row["dt_s"], row["turn_response"]
+        if turn == TURN:
+            key = (row["spawn_m"], row["speed_m_s"], dt, row["seed"])
+            previous = history[key]
+            for field in ("survivors", "largest_component", "contacts", *(f"formed_{t}_s" for t in THRESHOLDS)):
+                assert row[field] == (float(previous[field]) if previous[field] else None), (key, field)
+
+
+def turn_response_heading(cases):
+    modes = sorted({(case.dt_s, case.turn_response) for case in cases}, reverse=True)
+    angles = []
+    for dt, turn in modes:
+        steps = round(1 / dt)
+        mode = turn_mode(dt, turn)
+        if mode == "second-matched":
+            assert math.isclose((1 - turn) ** steps, (1 - TURN) ** round(1 / DT), rel_tol=1e-12)
+        for initial_deg in (10, 120):
+            error = math.radians(initial_deg)
+            for _ in range(steps):
+                # Normalizing the vector mixed toward (1, 0) preserves its angle.
+                error = math.atan2((1 - turn) * math.sin(error), (1 - turn) * math.cos(error) + turn)
+            assert 0 < math.degrees(error) < initial_deg
+            angles.append({"dt_s": dt, "turn_response": turn, "turn_mode": mode,
+                           "initial_error_deg": initial_deg, "error_after_1_s_deg": math.degrees(error)})
+    return angles
 
 
 def time_step_long_figure(path, traces):
@@ -951,6 +1031,7 @@ def main():
              "formation": formation_cases, "rules": rule_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
              "time-step": time_step_cases, "time-step-long": time_step_long_cases,
+             "turn-response": turn_response_cases,
              "link-sensitivity": link_sensitivity_cases,
              "stories": story_cases, "paired": paired_cases, "validation": validation_cases,
              "parameter-transfer": parameter_transfer_cases, "parameter-transfer-long": parameter_transfer_long_cases}
@@ -970,6 +1051,9 @@ def main():
     args.output.mkdir(parents=True)
     capture = args.study in ("formation", "view-formation", "stories", "paired", "time-step-long")
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if args.study == "turn-response":
+        angles = turn_response_heading(turn_response_cases())
+        write_csv(args.output / "turn-response-heading.csv", angles)
     rows, traces = run_cases((case for case in cases[args.study]()
                               if args.seed is None or case.seed == args.seed), binary, args.output,
                              capture, proximity=args.study == "density",
@@ -983,6 +1067,11 @@ def main():
         check_time_step_history(rows)
         for row, (curve, _) in zip(rows, traces.values(), strict=True):
             row["components_300_s"] = curve[-1]["components"]
+    if args.study == "turn-response":
+        check_turn_response_history(rows)
+        for row in rows:
+            row["turn_mode"] = turn_mode(row["dt_s"], row["turn_response"])
+        write_csv(args.output / "turn-response-pairs.csv", list(turn_response_pairs(rows)))
     write_csv(args.output / f"{args.study}.csv", rows)
     if args.study == "formation":
         formation_figures(args.output, rows, traces)
