@@ -22,7 +22,7 @@ impl Simulation {
     pub fn obstacles(&self) -> &[Rectangle] {
         &self.obstacles
     }
-    fn validate_obstacle(&self, square: Rectangle) -> Result<(), SimulationError> {
+    pub(super) fn validate_obstacle(&self, square: Rectangle) -> Result<(), SimulationError> {
         if self.agents.iter().enumerate().any(|(i, a)| {
             a.state != AgentState::Terminated
                 && square.distance(a.position) <= self.agent_config(i).body_radius

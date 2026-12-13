@@ -1,5 +1,5 @@
 use rust_playground::simulation::{
-    Agent, AgentState, Command, Config, Rectangle, Route, Simulation, SpawnConfig,
+    Agent, AgentState, Command, Config, Rectangle, Route, Simulation, SpawnConfig, WindZone,
 };
 
 #[test]
@@ -70,6 +70,85 @@ fn parked(config: Config, positions: &[[f64; 2]]) -> Simulation {
     let mut world = Simulation::new(config, agents).unwrap();
     world.set_command(Command::Hold).unwrap();
     world
+}
+
+#[test]
+fn gather_reconsiders_a_parking_spot_after_the_center_is_vacated() {
+    let config = Config::default();
+    let mut world = parked(config, &[[-0.5, 0.0]]);
+    let blocker = world
+        .add_group(
+            config,
+            SpawnConfig {
+                center: [0.0; 2],
+                count: 1,
+                radius: 0.001,
+                seed: 42,
+            },
+            Command::Hold,
+        )
+        .unwrap();
+    world
+        .set_group_command(
+            0,
+            Command::Gather {
+                center: [0.0; 2],
+                radius: 0.05,
+            },
+        )
+        .unwrap();
+    world.step().unwrap();
+    world.remove_group(blocker).unwrap();
+    for _ in 0..50 {
+        world.step().unwrap();
+    }
+    let agent = world.agents()[0];
+    assert_eq!(agent.state(), AgentState::Arrived, "{agent:?}");
+    assert!(agent.position()[0].hypot(agent.position()[1]) <= 0.05);
+}
+
+#[test]
+fn resting_gather_advances_time_and_responds_to_commands_and_wind() {
+    let config = Config::default();
+    let mut world = parked(config, &[[0.0; 2]]);
+    world
+        .set_command(Command::Gather {
+            center: [0.0; 2],
+            radius: 0.5,
+        })
+        .unwrap();
+    for _ in 0..4 {
+        world.step().unwrap();
+    }
+    let resting = world.agents()[0];
+    assert_eq!(resting.state(), AgentState::Arrived);
+    let events = world.events().len();
+    for _ in 0..100 {
+        world.step().unwrap();
+    }
+    assert_eq!(world.steps(), 104);
+    assert_eq!(world.time(), 104.0 * config.dt);
+    assert_eq!(world.agents(), &[resting]);
+    assert_eq!(world.events().len(), events);
+
+    world
+        .set_command(Command::Gather {
+            center: [1.0, 0.0],
+            radius: 0.5,
+        })
+        .unwrap();
+    world.step().unwrap();
+    assert!(world.agents()[0].position()[0] > 0.0);
+    for _ in 0..30 {
+        world.step().unwrap();
+    }
+    assert_eq!(world.agents()[0].state(), AgentState::Arrived);
+    world.add_wind(
+        WindZone::new(Rectangle::new([1.0, 0.0], 2.0, 2.0).unwrap(), [0.0, 2.0]).unwrap(),
+    );
+    world.step().unwrap();
+    assert_eq!(world.agents()[0].state(), AgentState::Moving);
+    assert!(world.agents()[0].position()[1] > 0.0);
 }
 
 #[test]

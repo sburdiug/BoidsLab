@@ -1,118 +1,112 @@
 use super::{
-    ARRIVED, App, FOOTER, FrameContext, MUTED, PANEL, SELECTED, SURFACE, TEXT, Tool,
-    objects::SceneObject, theme::label,
+    App, DEAD, FOOTER, FrameContext, MINT, MUTED, SELECTED, SURFACE, TEXT, Tool,
+    locale::tr,
+    objects::SceneObject,
+    theme::{LINE, fitted, label, panel, text_width, wrapped},
 };
 use macroquad::prelude::*;
-use rust_playground::simulation::Simulation;
+use rust_playground::simulation::{AgentState, FlockDecision, Simulation};
 
-pub(super) fn inspector(world: &Simulation, selected: Option<usize>, x: f32) {
-    draw_rectangle(x, 90.0, 250.0, 294.0, SURFACE);
-    label("AGENT INSPECTOR", x + 16.0, 116.0, 18.0, MUTED);
-    if let Some(id) = selected {
-        let a = world.agents()[id];
-        let p = a.position();
-        let v = a.velocity();
-        let air = a.air_velocity();
-        let wind = a.wind_velocity();
-        label(
-            &format!("#{id} / G{} / {:?}", a.group_id(), a.state()),
-            x + 16.0,
-            146.0,
-            18.0,
-            TEXT,
+const GUTTER: f32 = 16.0;
+const CARD_WIDTH: f32 = 278.0;
+const CONTENT: f32 = CARD_WIDTH - 2.0 * GUTTER;
+const RULE_COLORS: [Color; 5] = [ORANGE, SKYBLUE, GREEN, YELLOW, WHITE];
+
+pub(super) fn card_rect(area: Rect, expanded: bool) -> Rect {
+    Rect::new(
+        area.x + area.w - GUTTER - CARD_WIDTH,
+        area.y + 12.0,
+        CARD_WIDTH,
+        if expanded { 460.0 } else { 310.0 },
+    )
+}
+
+fn divider(x: f32, y: f32) {
+    draw_line(x, y, x + CONTENT, y, 1.0, LINE);
+}
+
+fn row(x: f32, y: f32, name: &str, value: &str) {
+    label(name, x, y, 14.0, MUTED);
+    let room = CONTENT - text_width(name, 14.0) - 8.0;
+    let width = text_width(value, 14.0).min(room);
+    fitted(value, x + CONTENT - width, y, 14.0, width, TEXT);
+}
+
+fn inspector(world: &Simulation, id: usize, card: Rect) {
+    let (x, y) = (card.x + GUTTER, card.y);
+    let agent = world.agents()[id];
+    let (state, color) = match agent.state() {
+        AgentState::Moving => ("moving", TEXT),
+        AgentState::Arrived => ("arrived", MINT),
+        AgentState::Terminated => ("terminated", DEAD),
+    };
+    label("AGENT INSPECTOR", x, y + 26.0, 15.0, MINT);
+    label(
+        &format!("#{id}   ·   {} {}", tr("Group"), agent.group_id()),
+        x,
+        y + 51.0,
+        16.0,
+        TEXT,
+    );
+    label(
+        state,
+        x + CONTENT - text_width(state, 15.0),
+        y + 51.0,
+        15.0,
+        color,
+    );
+    divider(x, y + 63.0);
+    let velocity = agent.velocity();
+    for (name, value, unit, offset) in [
+        ("Position", Some(agent.position()), "m", 84.0),
+        ("Measured", world.measured_position(id).ok(), "m", 106.0),
+        ("Ground", Some(velocity), "m/s", 128.0),
+        ("Air", Some(agent.air_velocity()), "m/s", 150.0),
+        ("Wind", Some(agent.wind_velocity()), "m/s", 172.0),
+    ] {
+        let value = value.map_or_else(
+            || "—".into(),
+            |[a, b]| format!("{a:.3}, {b:.3} {}", tr(unit)),
         );
-        label(
-            &format!("Position m {:.3}, {:.3}", p[0], p[1]),
-            x + 16.0,
-            173.0,
-            17.0,
-            TEXT,
+        row(x, y + offset, name, &value);
+    }
+    let count = (0..world.agents().len())
+        .filter(|&j| world.perceives(id, j))
+        .count();
+    let speed = velocity[0].hypot(velocity[1]);
+    row(
+        x,
+        y + 194.0,
+        "Speed",
+        &format!(
+            "{speed:.2} {} · {:.1} {}",
+            tr("m/s"),
+            speed * 3.6,
+            tr("km/h")
+        ),
+    );
+    row(x, y + 216.0, "Visible agents", &count.to_string());
+    row(
+        x,
+        y + 238.0,
+        "Body radius",
+        &format!("{:.3} {}", world.agent_config(id).body_radius, tr("m")),
+    );
+    divider(x, y + 250.0);
+    if let Some(route) = world.group(agent.group_id()).and_then(|g| g.route()) {
+        row(
+            x,
+            y + 271.0,
+            "Waypoint",
+            &format!("{}/{}", agent.waypoint_index() + 1, route.points().len()),
         );
-        label(
-            &world
-                .measured_position(id)
-                .map(|p| format!("Measured m {:.3}, {:.3}", p[0], p[1]))
-                .unwrap_or_else(|_| "Measured: unavailable".to_owned()),
-            x + 16.0,
-            198.0,
-            17.0,
-            TEXT,
-        );
-        for (name, value, y) in [
-            ("Ground", v, 223.0),
-            ("Air", air, 248.0),
-            ("Wind", wind, 273.0),
-        ] {
-            label(
-                &format!("{name} m/s {:.3}, {:.3}", value[0], value[1]),
-                x + 16.0,
-                y,
-                17.0,
-                TEXT,
-            );
-        }
-        let count = (0..world.agents().len())
-            .filter(|&j| world.perceives(id, j))
-            .count();
-        let ground_speed = v[0].hypot(v[1]);
-        label(
-            &format!("{ground_speed:.2} m/s = {:.1} km/h", ground_speed * 3.6),
-            x + 16.0,
-            298.0,
-            17.0,
-            TEXT,
-        );
-        label(
-            &format!("Visible agents  {count}"),
-            x + 16.0,
-            323.0,
-            17.0,
-            TEXT,
-        );
-        label(
-            &format!("Body radius {:.3} m", world.agent_config(id).body_radius),
-            x + 16.0,
-            344.0,
-            17.0,
-            TEXT,
-        );
-        if let Some(route) = world.group(a.group_id()).and_then(|g| g.route()) {
-            label(
-                &format!(
-                    "Waypoint {}/{}",
-                    a.waypoint_index() + 1,
-                    route.points().len()
-                ),
-                x + 16.0,
-                362.0,
-                16.0,
-                MUTED,
-            );
-        } else {
-            label("Esc: clear / F11: next", x + 16.0, 362.0, 16.0, MUTED);
-        }
     } else {
-        label(
-            "Add a group, then inspect agents.",
-            x + 16.0,
-            151.0,
-            18.0,
-            TEXT,
-        );
-        label(
-            "Group tab: Add [A], click field.",
-            x + 16.0,
-            179.0,
-            17.0,
-            MUTED,
-        );
-        label("F9 toggles neighbor lines.", x + 16.0, 207.0, 17.0, MUTED);
+        label("Esc: clear / F11: next", x, y + 271.0, 14.0, MUTED);
     }
 }
 
-pub(super) fn object_inspector(object: SceneObject, x: f32) {
-    draw_rectangle(x, 90.0, 250.0, 294.0, SURFACE);
-    label("SCENE OBJECT", x + 16.0, 116.0, 18.0, MUTED);
+fn object_inspector(object: SceneObject, card: Rect) {
+    let (x, y) = (card.x + GUTTER, card.y);
     let area = object.area();
     let center = area.center();
     let name = match object {
@@ -120,63 +114,134 @@ pub(super) fn object_inspector(object: SceneObject, x: f32) {
         SceneObject::Wind(_) => "Wind field",
         SceneObject::Noise(_) => "Measurement noise",
     };
-    label(name, x + 16.0, 146.0, 19.0, TEXT);
-    for (text, y) in [
-        (format!("Center {:.2}, {:.2}", center[0], center[1]), 176.0),
-        (format!("Width {:.2}", area.width()), 202.0),
-        (format!("Length {:.2}", area.length()), 228.0),
-        (format!("Angle {:.1} deg", area.angle().to_degrees()), 254.0),
-    ] {
-        label(&text, x + 16.0, y, 16.0, TEXT);
+    label("SCENE OBJECT", x, y + 26.0, 15.0, MINT);
+    label(name, x, y + 51.0, 16.0, TEXT);
+    divider(x, y + 63.0);
+    row(
+        x,
+        y + 87.0,
+        "Center",
+        &format!("{:.2}, {:.2} {}", center[0], center[1], tr("m")),
+    );
+    row(
+        x,
+        y + 113.0,
+        "Width",
+        &format!("{:.2} {}", area.width(), tr("m")),
+    );
+    row(
+        x,
+        y + 139.0,
+        "Length",
+        &format!("{:.2} {}", area.length(), tr("m")),
+    );
+    row(
+        x,
+        y + 165.0,
+        "Angle",
+        &format!("{:.1}°", area.angle().to_degrees()),
+    );
+    match object {
+        SceneObject::Wind(w) => row(
+            x,
+            y + 191.0,
+            "Speed",
+            &format!("{:.3} {}", w.speed(), tr("m/s")),
+        ),
+        SceneObject::Noise(n) => row(
+            x,
+            y + 191.0,
+            "Sigma",
+            &format!("{:.3} {}", n.position_stddev(), tr("m")),
+        ),
+        SceneObject::Obstacle(_) => {}
     }
-    if let SceneObject::Wind(w) = object {
+    divider(x, y + 210.0);
+    label("Drag round handle to rotate.", x, y + 237.0, 14.0, MUTED);
+    label("Scene: edit / Apply object.", x, y + 263.0, 14.0, MUTED);
+    label("Alt-click: overlapping objects", x, y + 289.0, 14.0, MUTED);
+}
+
+fn decision_rows(world: &Simulation, id: usize, card: Rect, decision: Option<&FlockDecision>) {
+    let (x, y) = (card.x + GUTTER, card.y);
+    let Some(d) = decision else {
+        label("F12 · Select a live agent", x, y + 302.0, 14.0, SELECTED);
         label(
-            &format!("Speed {:.3}", w.speed()),
-            x + 16.0,
-            280.0,
-            16.0,
-            TEXT,
+            "Free Boids, no objects or fields",
+            x,
+            y + 326.0,
+            14.0,
+            MUTED,
         );
-    }
-    if let SceneObject::Noise(n) = object {
-        label(
-            &format!("Sigma {:.3}", n.position_stddev()),
-            x + 16.0,
-            280.0,
-            16.0,
-            TEXT,
-        );
-    }
-    label("Drag round handle to rotate.", x + 16.0, 315.0, 15.0, MUTED);
-    label("Scene: edit / Apply object.", x + 16.0, 341.0, 15.0, MUTED);
+        return;
+    };
     label(
-        "Alt-click: overlapping objects",
-        x + 16.0,
-        365.0,
+        &format!(
+            "F12  ·  {} {} → {}",
+            tr("tick"),
+            d.step,
+            d.step.saturating_add(1)
+        ),
+        x,
+        y + 293.0,
         14.0,
+        SELECTED,
+    );
+    divider(x, y + 304.0);
+    for (i, name) in ["Separation", "Alignment", "Cohesion"]
+        .into_iter()
+        .enumerate()
+    {
+        let count = if i == 0 {
+            d.separation_neighbors
+        } else {
+            d.social_neighbors
+        };
+        let [a, b] = d.contributions[i];
+        let baseline = y + 325.0 + 20.0 * i as f32;
+        label(name, x, baseline, 14.0, RULE_COLORS[i]);
+        let value = format!("{} {count}  ·  {:.2}", tr("neighbors"), a.hypot(b));
+        let width = text_width(&value, 14.0).min(CONTENT - 108.0);
+        fitted(
+            &value,
+            x + CONTENT - width,
+            baseline,
+            14.0,
+            width,
+            RULE_COLORS[i],
+        );
+    }
+    label("Desired heading", x, y + 385.0, 14.0, RULE_COLORS[3]);
+    label(
+        "Next heading before contact",
+        x,
+        y + 405.0,
+        14.0,
+        RULE_COLORS[4],
+    );
+    label("Rule vectors are unitless", x, y + 425.0, 14.0, MUTED);
+    let cfg = world.agent_config(id);
+    fitted(
+        &format!(
+            "{} {:.2} {} · {} {:.2} {}",
+            tr("Separation"),
+            cfg.separation_radius,
+            tr("m"),
+            tr("view"),
+            cfg.neighbor_radius,
+            tr("m")
+        ),
+        x,
+        y + 445.0,
+        14.0,
+        CONTENT,
         MUTED,
     );
 }
 
 impl App {
-    fn draw_flock_decision(&self, area: Rect) {
+    fn draw_flock_vectors(&self, area: Rect, id: usize, decision: &FlockDecision) {
         use super::{camera::screen_point, glyphs::arrow};
-        let x = screen_width() - 252.0;
-        let Some(id) = self.selected else {
-            label("F12 · Select an agent", x, 408.0, 15.0, MUTED);
-            return;
-        };
-        let Some(decision) = self.world.flock_decision(id) else {
-            label("F12 · Select live Free Boids agent", x, 408.0, 15.0, MUTED);
-            label(
-                "Use a scene without objects or fields",
-                x,
-                428.0,
-                15.0,
-                MUTED,
-            );
-            return;
-        };
         let origin = screen_point(
             self.world.agents()[id].position(),
             self.camera,
@@ -189,28 +254,12 @@ impl App {
             .iter()
             .map(|[a, b]| a.hypot(*b))
             .fold(1.0_f64, f64::max);
-        let colors = [ORANGE, SKYBLUE, GREEN, YELLOW, WHITE];
-        label(
-            &format!(
-                "F12 · tick {} → {}",
-                decision.step,
-                decision.step.saturating_add(1)
-            ),
-            x,
-            408.0,
-            15.0,
-            TEXT,
-        );
         let mut arrows = Vec::new();
-        for (i, (name, vector)) in [
-            ("Separation", decision.contributions[0]),
-            ("Alignment", decision.contributions[1]),
-            ("Cohesion", decision.contributions[2]),
-            ("Desired heading", decision.desired),
-            ("Next heading before contact", decision.next_heading),
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, vector) in decision
+            .contributions
+            .into_iter()
+            .chain([decision.desired, decision.next_heading])
+            .enumerate()
         {
             let scale = if i < 3 {
                 64.0 / max_contribution
@@ -219,22 +268,8 @@ impl App {
             };
             let end = origin + vec2((vector[0] * scale) as f32, (-vector[1] * scale) as f32);
             if origin.distance(end) > 1.0 && area.contains(origin) && area.contains(end) {
-                arrows.push((end, colors[i]));
+                arrows.push((end, RULE_COLORS[i]));
             }
-            let line = if i < 3 {
-                let count = if i == 0 {
-                    decision.separation_neighbors
-                } else {
-                    decision.social_neighbors
-                };
-                format!(
-                    "{name}: {count} neighbors · {:.2}",
-                    vector[0].hypot(vector[1])
-                )
-            } else {
-                name.into()
-            };
-            label(&line, x, 432.0 + 19.0 * i as f32, 15.0, colors[i]);
         }
         arrows.sort_by(|(a, _), (b, _)| {
             origin
@@ -244,7 +279,6 @@ impl App {
         for (end, color) in arrows {
             arrow(origin, end, color);
         }
-        label("Rule vectors are unitless", x, 530.0, 15.0, MUTED);
         for (range, color) in [
             (config.neighbor_radius, MUTED),
             (config.separation_radius, ORANGE),
@@ -256,120 +290,121 @@ impl App {
                 draw_circle_lines(origin.x, origin.y, radius, 1.2, color);
             }
         }
-        label(
-            &format!(
-                "Separation {:.2} m · view {:.2} m",
-                config.separation_radius, config.neighbor_radius
-            ),
-            x,
-            549.0,
-            15.0,
-            MUTED,
-        );
     }
 
-    pub(super) fn draw_overlays(&mut self, ctx: FrameContext) {
-        let FrameContext { area, .. } = ctx;
-        label("O Hovering = alive, waiting", 16.0, 741.0, 16.0, ARRIVED);
-        if let Some(object) = self
+    pub(super) fn draw_overlays(&self, ctx: FrameContext) {
+        let area = ctx.area;
+        let object = self
             .pending_object
             .as_ref()
             .map(|p| p.object)
-            .or_else(|| self.selected_object.and_then(|id| id.get(&self.world)))
-        {
-            object_inspector(object, screen_width() - 268.0);
-        } else {
-            if self.explain_flock {
-                self.draw_flock_decision(area);
-            } else if self.selected.is_some() {
+            .or_else(|| self.selected_object.and_then(|id| id.get(&self.world)));
+        let expanded = self.explain_flock && self.selected.is_some() && object.is_none();
+        let card = card_rect(area, expanded);
+        if let Some(object) = object {
+            panel(card, SURFACE);
+            object_inspector(object, card);
+        } else if let Some(id) = self.selected {
+            let decision = if expanded {
+                self.world.flock_decision(id)
+            } else {
+                None
+            };
+            if let Some(d) = decision.as_ref() {
+                self.draw_flock_vectors(area, id, d);
+            }
+            panel(card, SURFACE);
+            inspector(&self.world, id, card);
+            if expanded {
+                decision_rows(&self.world, id, card, decision.as_ref());
+            } else {
                 label(
                     "F12 · Explain Free Boids",
-                    screen_width() - 252.0,
-                    408.0,
-                    15.0,
-                    MUTED,
+                    card.x + GUTTER,
+                    card.y + 293.0,
+                    14.0,
+                    SELECTED,
                 );
             }
-            inspector(&self.world, self.selected, screen_width() - 268.0);
         }
         if let Some(message) = self.error.as_ref().or(self.notice.as_ref()) {
-            draw_rectangle(
-                PANEL + 12.0,
-                screen_height() - FOOTER - 78.0,
-                area.w - 24.0,
-                66.0,
-                SURFACE,
-            );
-            label(
-                if self.error.is_some() {
-                    "! RUN PAUSED / RESTART TO APPLY VALID SETTINGS"
-                } else {
-                    "SIMULATION NOTICE"
-                },
-                PANEL + 24.0,
-                screen_height() - FOOTER - 53.0,
-                17.0,
-                SELECTED,
-            );
-            for (i, line) in message.as_bytes().chunks(85).take(2).enumerate() {
+            let x = area.x + GUTTER;
+            let right = if expanded {
+                card.x - 12.0
+            } else {
+                area.x + area.w - GUTTER
+            };
+            let width = right - x;
+            let lines = wrapped(message, width - GUTTER * 2.0, 15.0);
+            let heading = if self.error.is_some() { 24.0 } else { 0.0 };
+            let height = 22.0 + heading + lines.lines().count() as f32 * 21.0;
+            let y = area.y + area.h - height - 12.0;
+            panel(Rect::new(x, y, width, height), SURFACE);
+            if self.error.is_some() {
                 label(
-                    &String::from_utf8_lossy(line),
-                    PANEL + 24.0,
-                    screen_height() - FOOTER - 30.0 + i as f32 * 19.0,
-                    16.0,
+                    "Paused · Check settings and press F8",
+                    x + GUTTER,
+                    y + 26.0,
+                    14.0,
+                    DEAD,
+                );
+            }
+            for (i, line) in lines.lines().enumerate() {
+                label(
+                    line,
+                    x + GUTTER,
+                    y + heading + 26.0 + i as f32 * 21.0,
+                    15.0,
                     TEXT,
                 );
             }
         }
-        draw_rectangle(PANEL, screen_height() - FOOTER, area.w, FOOTER, SURFACE);
-        label(
+
+        let footer = screen_height() - FOOTER;
+        draw_rectangle(area.x, footer, area.w, FOOTER, SURFACE);
+        draw_line(area.x, footer, area.x + area.w, footer, 1.0, LINE);
+        let hint_width = area.w - GUTTER - 314.0;
+        fitted(
             if self.pending_object.is_some() {
-                "Move the mouse to rotate; click to place. Esc: cancel. Apply object: use exact values."
+                "Rotate with mouse · Click to place · Esc to cancel"
             } else {
                 match self.tool {
-                    Tool::AddAgents => {
-                        "Add: edit the new-group profile, then click a spawn center."
-                    }
-                    Tool::Inspect => {
-                        "Inspect: click agent or object. Drag the round handle to rotate. Alt-click cycles objects."
-                    }
-                    Tool::Fly => {
-                        "Fly: drag towards a preferred area for the selected group. The tool finishes on release."
-                    }
-                    Tool::Gather => {
-                        "Gather: draw a soft area. Agents take nearby free places; the group shape is unrestricted."
-                    }
-                    Tool::Spread => {
-                        "Spread: choose Neighbor gap (<= View radius), then click / drag. No target circle."
-                    }
-                    Tool::Follow => {
-                        "Follow: hold left mouse over the field. Agents follow a target region."
-                    }
-                    Tool::Rectangle => {
-                        "Rectangle: drag width, release; click height; rotate and click to place."
-                    }
-                    Tool::Wind => {
-                        "Wind: choose width, length, angle and speed. Click / drag, rotate, then click to place."
-                    }
-                    Tool::Noise => {
-                        "Noise: choose width, length, angle and sigma. Click / drag, rotate, then click to place."
-                    }
-                    Tool::Route => {
-                        "Route: click vertices; Enter saves and assigns to the selected group. Assign saved paths in Swarm."
-                    }
+                    Tool::AddAgents => "Set group parameters and click the starting center",
+                    Tool::Inspect => "A — add group · Click to inspect · F9 — neighbors",
+                    Tool::Fly => "Drag toward the destination, then release",
+                    Tool::Gather => "Drag to draw the target circle",
+                    Tool::Spread => "Set the neighbor gap or drag to choose it",
+                    Tool::Follow => "Hold the left mouse button to lead the group",
+                    Tool::Rectangle => "Drag for width · Click for height · Rotate and click",
+                    Tool::Wall => "Drag to draw · Shift for a straight wall · Esc to cancel",
+                    Tool::Wind => "Set wind speed · Draw the area and rotate",
+                    Tool::Noise => "Set noise sigma · Draw the area and rotate",
+                    Tool::Route => "Click to add points · Backspace to undo · Enter to save",
                 }
             },
-            PANEL + 14.0,
-            screen_height() - 37.0,
-            16.0,
-            MUTED,
+            area.x + GUTTER,
+            footer + 26.0,
+            15.0,
+            hint_width,
+            TEXT,
         );
-        label(
-            "Pan: right-drag / arrows   Zoom: wheel / +/-   F10: reset view   Esc: inspect",
-            PANEL + 14.0,
-            screen_height() - 15.0,
-            16.0,
+        fitted(
+            "Pan: right drag / arrows · Zoom: wheel / ± · F10: reset · Esc: inspect",
+            area.x + GUTTER,
+            footer + 50.0,
+            14.0,
+            hint_width,
             MUTED,
         );
     }
+}
+
+#[test]
+fn narrow_canvas_fits_expanded_inspector_above_footer() {
+    use super::{HEADER, PANEL};
+    let area = Rect::new(PANEL, HEADER, 1000.0 - PANEL, 688.0 - HEADER - FOOTER);
+    let card = card_rect(area, true);
+    assert_eq!(card.x, 706.0);
+    assert!(card.y + card.h + 12.0 <= area.y + area.h);
+    assert!(card.x - area.x - 12.0 - 3.0 * GUTTER >= 300.0);
 }

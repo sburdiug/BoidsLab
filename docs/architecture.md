@@ -1,6 +1,6 @@
 # Code map
 
-The same fixed-step core serves the CLI and viewer. UI state and rendering stay outside the library. Public imports remain `rust_playground::simulation::{...}`; implementation modules are private. The refactor preserved the v8 model. Subsequent behavior changes are described in [Playground scenes](playground.md).
+The CLI and viewer share the fixed-step core. UI state and rendering stay outside the library. The public API lives in `rust_playground::simulation`. See [Playground scenes](playground.md) for the current model, `boids-2d-v14`.
 
 ## Simulation core
 
@@ -14,6 +14,7 @@ All paths below are relative to `src/`.
 | `simulation/groups.rs` | Group indices (shift on deletion), directed perception policies, group data and color |
 | `simulation/profiles.rs` | Profile hash, atomic profile edits and seeded scene restart |
 | `simulation/events.rs` | Step-indexed scene, command and lifecycle event history |
+| `simulation/logging.rs` | Optional core diagnostics to stderr, configured through `BOIDSLAB_LOG` |
 | `simulation/scene_preset.rs` | Versioned environment presets and atomic application |
 | `simulation/commands.rs` | Commands and transitions between movement modes |
 | `simulation/step.rs` | Atomic fixed step, controlled-velocity reconciliation, contacts and commit |
@@ -28,7 +29,13 @@ All paths below are relative to `src/`.
 | `simulation/spatial.rs`, `simulation/math.rs` | Spatial buckets and shared vector operations |
 | `playback.rs` | Playback state, interpolation and bounded wall-time catch-up |
 
-`Simulation::step` reads one previous snapshot and commits only after all calculations succeed. Controller, observation and contact logic remain separate; changing a display control must not introduce model calculations into the viewer.
+`Simulation::new` takes the positions and headings of moving agents. It creates group 0 with fresh identifiers and clears any parking target or route progress inherited from another scene. `Simulation::step` reads one previous snapshot and commits only after all calculations succeed.
+
+### Following a Gather step
+
+1. `commands.rs` validates the target and resets local destinations. `parking.rs` checks the cached point against visible neighbors, the path and obstacles. An agent still moving after the settling interval chooses again. This lets it leave a temporary spot when another group vacates the center.
+2. `boids.rs` proposes a velocity. `step.rs` reconciles moving agents’ requests in up to three passes when separation is enabled. `collision.rs` evaluates arrival and physical contacts. The [Gather guide](playground.md#gather) explains the independent geometric count.
+3. With only Hold or Gather groups, no wind or noise zones, no moving agents and zero air velocities and drift, the clock can advance without rebuilding the grids. Detailed logs retain observations for parked Gather scenes and the per-agent commit records. Each step checks the conditions again.
 
 ## Applications
 
@@ -53,7 +60,7 @@ All paths below are relative to `src/`.
 | `bin/viewer/theme.rs` | Window configuration, skin and shared widgets |
 | `bin/viewer/tests.rs` | Viewer settings, coordinate, zoom and marker checks |
 
-Each frame updates interpolated markers, handles input, draws the canvas, processes playback/settings/command controls, advances playback, and draws information overlays. This order preserves the existing interactions. A window below the minimum size pauses playback before processing the frame.
+Each frame handles input and the playback, settings and command controls. The viewer then updates the markers, draws the canvas and overlays, and advances playback. A window below the minimum size pauses playback before processing the frame.
 
 ## Historical v8 refactor verification
 

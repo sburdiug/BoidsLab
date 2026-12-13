@@ -6,7 +6,7 @@ from swarm_analysis.experiments import load_manifest
 
 class ManifestTests(unittest.TestCase):
     def test_grid_order_and_rejects_missing_key(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[2]/'work/analysis') as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/'input.json'
             data={'schema_version':1,'name':'test','cases':[{'name':'one','grid':{'seed':[2,1],'weight':[0,3]},'args':['--seed','${seed}','--alignment-weight','${weight}']}]}
             path.write_text(json.dumps(data))

@@ -6,7 +6,7 @@ use rand::{RngExt, SeedableRng, rngs::StdRng};
 use std::f64::consts::TAU;
 
 impl Simulation {
-    /// Terminated agents remain in the world until their group is removed.
+    /// Starts a single group from the positions and headings of moving agents.
     pub fn new(config: Config, mut agents: Vec<Agent>) -> Result<Self, SimulationError> {
         config.validate()?;
         if agents.is_empty() {
@@ -27,15 +27,10 @@ impl Simulation {
                     ));
                 }
             }
-            let direction = unit(agents[i].velocity).ok_or(SimulationError::InvalidInput(
-                "initial velocity must be finite and nonzero",
-            ))?;
-            agents[i].velocity = scale(direction, config.speed);
-            agents[i].settled_time = 0.0;
-            agents[i].drift = [0.0; 2];
-            agents[i].hold_position = agents[i].position;
-            agents[i].waypoint_index = 0;
-            agents[i].route_offset = 0.0;
+            let mut agent = Agent::new(agents[i].position, agents[i].velocity)?;
+            agent.velocity = scale(agent.velocity, config.speed);
+            agent.uid = i as u64;
+            agents[i] = agent;
         }
         let count = agents.len();
         let mut world = Self::empty(config)?;
@@ -45,9 +40,6 @@ impl Simulation {
             radius: 3.0,
             seed: 0,
         };
-        for (i, agent) in agents.iter_mut().enumerate() {
-            agent.uid = i as u64;
-        }
         world.next_agent_uid = count as u64;
         world.next_group_uid = 1;
         world.agents = agents;

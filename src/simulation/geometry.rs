@@ -77,6 +77,32 @@ impl Rectangle {
     pub fn center(self) -> [f64; 2] {
         self.center
     }
+
+    // Separating axes of the two rectangles. Only actual contact joins shapes.
+    pub(super) fn touches(self, other: Self) -> bool {
+        let half_extent = |rect: Self, axis: f64| {
+            let (s, c) = (axis - rect.angle).sin_cos();
+            0.5 * (rect.length * c.abs() + rect.width * s.abs())
+        };
+        let delta = sub(other.center, self.center);
+        [self.angle, other.angle].into_iter().all(|angle| {
+            [angle, angle + std::f64::consts::FRAC_PI_2]
+                .into_iter()
+                .all(|axis| {
+                    let (s, c) = axis.sin_cos();
+                    let extent = half_extent(self, axis) + half_extent(other, axis);
+                    dot(delta, [c, s]).abs() <= extent * (1. + 1e-12)
+                })
+        })
+    }
+
+    pub(super) fn padded(self, margin: f64) -> Self {
+        Self {
+            width: self.width + 2. * margin,
+            length: self.length + 2. * margin,
+            ..self
+        }
+    }
     fn bounds(self, margin: f64) -> Result<([f64; 2], [f64; 2]), SimulationError> {
         let half = [self.length * 0.5 + margin, self.width * 0.5 + margin];
         let lo = sub(self.center, half);

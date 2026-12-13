@@ -12,8 +12,9 @@ async fn main() {
             return;
         }
     };
+    let pointer = macroquad::input::utils::register_input_subscriber();
     loop {
-        app.frame();
+        app.frame(pointer);
         next_frame().await;
     }
 }

@@ -105,19 +105,29 @@ impl Group {
 impl Simulation {
     pub fn empty(config: Config) -> Result<Self, SimulationError> {
         config.validate()?;
-        Ok(Self {
+        let world = Self {
+            log_id: super::logging::next_world_id(),
             config,
             next_agent_uid: 0,
             next_group_uid: 0,
             agents: Vec::new(),
             steps: 0,
             obstacles: Vec::new(),
+            joined_walls: Default::default(),
             wind_zones: Vec::new(),
             noise_zones: Vec::new(),
             groups: Vec::new(),
             paths: Vec::new(),
             events: Vec::new(),
-        })
+        };
+        super::logging::core_log!(
+            Events,
+            world,
+            "world_created model={} dt_s={}",
+            super::MODEL_VERSION,
+            config.dt
+        );
+        Ok(world)
     }
     pub fn groups(&self) -> &[Group] {
         &self.groups

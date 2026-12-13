@@ -50,6 +50,7 @@ Distances are metres, time seconds, and speeds metres per second.
   --help                      Show this help
 
 Without a command, use free flocking. Choose at most one command.
+Set BOIDSLAB_LOG to events, debug, or trace to send core diagnostics to stderr.
 ";
 
 fn value<T: FromStr>(

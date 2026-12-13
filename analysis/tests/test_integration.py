@@ -11,7 +11,7 @@ class IntegrationTests(unittest.TestCase):
     def test_noisy_seeded_run_is_repeatable(self):
         binary=ROOT/'target/release/simulation.exe'
         if not binary.exists(): self.skipTest('build release simulation first')
-        with tempfile.TemporaryDirectory(dir=ROOT/'work/analysis') as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             outputs=[]
             for index in (0, 1):
                 trace=Path(tmp)/f'{index}.jsonl'
@@ -21,7 +21,7 @@ class IntegrationTests(unittest.TestCase):
     def test_real_control_scenarios_and_truncation(self):
         binary=ROOT/'target/release/simulation.exe'
         if not binary.exists(): self.skipTest('build release simulation first')
-        with tempfile.TemporaryDirectory(dir=ROOT/'work/analysis') as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             out=Path(tmp)/'suite'
             self.assertEqual(run(ROOT/'analysis/experiments/smoke.json',binary,out,60),0)
             folders={json.loads(p.read_text())['case']:p.parent for p in out.glob('*/metadata.json')}

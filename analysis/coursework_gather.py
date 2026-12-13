@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
-from coursework import ROOT, SEEDS, write_csv
+from coursework import ROOT, SEEDS, save_figure, write_csv
 from swarm_analysis.metrics import arrival_thresholds, frame_metrics
 from swarm_analysis.reader import iter_run, strict_json
 
@@ -140,7 +140,7 @@ def grid_figure(path, tracks):
     arrival_ax.grid(axis="y", alpha=.2)
     arrival_ax.legend(loc="upper left")
     fig.suptitle("Gather у відкритому просторі · 16 м · цільовий радіус 1,5 м · seed 42")
-    fig.savefig(path, dpi=180)
+    save_figure(fig, path, dpi=180)
     plt.close(fig)
 
 

@@ -1,10 +1,35 @@
-# Core performance — 2026-11-01
+# Core performance
+
+## Gather and spatial queries · 2026-12-11
+
+Both builds report `boids-2d-v14`. The baseline used commit `053ee6c`. The revised working tree changes the spatial grid, skips idle motion calculations and rechecks stalled Gather destinations. The SHA-256 prefixes of the benchmark executables were `414984d9d8888837` before and `19cbfcceea030373` after.
+
+On Windows x86-64 with an Intel Core i5-14600KF and Rust 1.99.1, [the release benchmark](../examples/benchmark.rs) used the default profile and seed 42. Each case had one warm-up per build and seven measured pairs, alternating which build ran first. The table gives the median **total time for all steps**. Timing excludes initialization, output, compilation and rendering. GUI frame rate was not measured.
+
+| Command | Agents | Spawn radius, m | Steps | Before, ms | After, ms | Speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| Gather | 20 | 5 | 2000 | 22.200 | 3.454 | 6.43× |
+| Gather | 20 | 1 | 2000 | 31.914 | 21.636 | 1.48× |
+| Gather | 100 | 3 | 100 | 46.613 | 38.277 | 1.22× |
+| Gather | 1000 | 30 | 20 | 36.340 | 20.614 | 1.76× |
+| Flock | 200 | 8 | 100 | 9.988 | 6.975 | 1.43× |
+
+With a 5 m starting radius all 20 agents parked, so later steps could advance only the clock. At 1 m one agent kept moving and the core continued to check contacts. During active motion a cell spans 1.5 times the query reach, so the grid visits nine cells instead of 25 while retaining exact distance and contact checks. Each of the [nine measured cases](benchmarks-2026-12-11.csv) kept its final fingerprint of positions, velocities and states across both builds. A matching final fingerprint alone cannot establish that the paths were identical.
+
+To repeat the 1000-agent case on Windows, build each revision separately. Arguments are agent count, step count, spawn radius and command. The Gather benchmark uses a target at (10, 0) with a 3 m radius.
+
+```powershell
+cargo build --release --example benchmark --locked --offline
+.\target\release\examples\benchmark.exe 1000 20 30 gather
+```
+
+## Historical v5 measurements · 2026-11-01
 
 This report records the v5 optimization snapshot. The subsequent playground model and JSON schema are described in [Playground scenes](playground.md).
 
 The first scaling pass preserves the controller and its perception rules. Work is on branch `codex/scale-core`; no dependencies were added. These timings measure the core, not rendering FPS.
 
-## Measurements
+### Measurements
 
 Windows x86-64, Rust 1.99.1, locked dependencies, release build, seed 42, default physical parameters. Each row is the median of three runs. Step timing excludes compilation, initialization and output. p95 is the median of each run's p95; the short runs have only 20 samples.
 
@@ -21,7 +46,7 @@ State fingerprints (positions, velocities, accelerations and lifecycle states) m
 
 The original unoptimized debug build took about 253 ms/step for the first five dense flight steps. `[profile.dev] opt-level = 2` now makes ordinary IDE/Cargo development runs optimized too. Use release builds for comparisons.
 
-## Changes
+### Changes
 
 - A uniform spatial grid finds visible neighbors once per moving agent per step. Indices are sorted, preserving the previous accumulation and tie-breaking order. Exact distance checks remain; no neighbor-count cutoff was introduced.
 - Collision candidates use a separate swept broad phase with reach `2 * body_radius + 2 * speed * dt`. Guard cells cover rounded inclusive boundaries. Exact chronological contact resolution remains, including contacts between agents outside each other's perception. Extreme coordinate/scale cases fall back to scanning.
@@ -29,7 +54,7 @@ The original unoptimized debug build took about 253 ms/step for the first five d
 - A velocity candidate whose base cost cannot beat the current winner skips its rollout: avoidance penalties are nonnegative. The actuator, sample set and prediction horizon are unchanged.
 - Playback processes at most eight steps per frame and yields at a step boundary after eight milliseconds of work. A single step can take longer than that budget. Pending model time is retained; the UI displays **Lag** when it falls behind. Under sustained overload, model playback slows relative to wall time.
 
-## Module map
+### Module map
 
 This table describes the historical v5 layout. For the current split of the core, CLI and viewer, see the [code map](architecture.md).
 
@@ -45,7 +70,7 @@ This table describes the historical v5 layout. For the current split of the core
 
 At this optimization stage, public simulation imports and CLI JSON version `boids-2d-v5` remained unchanged. Scenes were added in v6; wide-corridor tracking uses `boids-2d-v7`.
 
-## Reproduce
+### Reproduce
 
 Build once, then time the executable so compilation is excluded:
 
@@ -66,7 +91,7 @@ cargo fmt --check
 cargo run --release --features viewer --bin viewer
 ```
 
-## Remaining limits
+### Remaining limits
 
 At the time of these v5 measurements the viewer limit was 1000; it has since been removed. The 5000-agent figures are headless core measurements. Increasing spawn radius changes density and behavior, so sparse and dense rows are deliberately separate. These measurements do not establish UI FPS, peak memory, a maximum supported count or worst-case latency.
 

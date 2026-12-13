@@ -25,6 +25,23 @@ python -m swarm_analysis report ../work/analysis/first
 
 Experiment descriptions use JSON. See `experiments/first_experiments.json`: each case lists Rust CLI tokens and a grid. `${name}` is substituted only as a whole token; grids expand in sorted key order. `--scene`, `--trace` and `--trace-every` are managed by the runner. `--group` parameters belong to that group; specify profiles explicitly to avoid inheritance. Successful and failed runs are listed separately; a suite with failures exits nonzero.
 
+## Coursework checks
+
+Run these commands from the repository root with the analysis environment active. Use a fresh output directory for each run.
+
+```powershell
+cargo build --release --locked --bin simulation
+python analysis/coursework.py density-view --output work/density-view
+python analysis/coursework.py rule-windows --output work/rule-windows
+python analysis/coursework.py time-step-matched --output work/time-step-matched
+```
+
+`density-view` extends the 12 [density study](../docs/experiments/density.csv) starts with 80 agents in a 6 m radius to 300 s. Each start runs with 3 m and 6 m vision. Compare `formed_80_s` with the 60 s and 300 s deadlines, then check `stable_80_at_60_s` and `stable_80_at_300_s` for the final three seconds of each interval. The first minute at 3 m reuses the original conditions.
+
+`rule-windows` replays the 48 rule ablations. Compare `formed_80_s` (first confirmation) with `stable_80_at_60_s` (criterion met over the final three seconds).
+
+`time-step-matched` runs two scenes on 12 fixed starts each. It replays 48 controls from [the previous study](../docs/experiments/time-step-confirmation.csv) and checks the initial positions and headings within each triple. It saves only the 24 additional outcomes at a 0.025 s step with the turn response matched approximately per second. The 48 paired differences subtract each control from its matched outcome. Replays use the same starts and do not increase the sample size.
+
 ## Interpretation and current limits
 
 - `arrived` includes Hold and is not by itself evidence of successful navigation. Target-circle membership is descriptive; the simulated region is soft.

@@ -7,6 +7,18 @@ use macroquad::{prelude::*, ui::root_ui};
 use rust_playground::simulation::Command;
 
 impl App {
+    fn inspect_agent(&mut self, id: usize) {
+        let group = self.world.agents()[id].group_id();
+        if self.selected_group != Some(group) {
+            self.select_group(Some(group));
+        }
+        self.selected = Some(id);
+        self.selected_object = None;
+        if self.settings_tab > 2 && self.tool == Tool::Inspect {
+            self.settings_tab = 0;
+        }
+    }
+
     pub(super) fn handle_input(&mut self, ctx: FrameContext) -> bool {
         let FrameContext {
             area,
@@ -28,13 +40,16 @@ impl App {
             self.draft_route.clear();
             self.finish_tool();
         }
+        // Keep the projection fixed while a freehand stroke is in progress.
+        if self.tool == Tool::Wall && !self.wall_points.is_empty() {
+            self.previous_mouse = mouse;
+            return false;
+        }
         if is_key_pressed(KeyCode::F11) && !self.world.agents().is_empty() {
             let id = self
                 .selected
                 .map_or(0, |i| (i + 1) % self.world.agents().len());
-            self.select_group(Some(self.world.agents()[id].group_id()));
-            self.selected = Some(id);
-            self.selected_object = None;
+            self.inspect_agent(id);
         }
         if is_key_pressed(KeyCode::F9) {
             self.neighbors = !self.neighbors;
@@ -140,21 +155,15 @@ impl App {
                         .map(|(i, _)| i)
                 };
                 if let Some(i) = selected {
-                    let group = self.world.agents()[i].group_id();
-                    if self.selected_group != Some(group) {
-                        self.select_group(Some(group));
-                    }
-                }
-                self.selected = selected;
-                self.selected_object = if selected.is_none() {
-                    pick_object(
+                    self.inspect_agent(i);
+                } else {
+                    self.selected = None;
+                    self.selected_object = pick_object(
                         &self.world,
                         world_point(mouse, self.camera, self.zoom, area),
                         self.selected_object,
-                    )
-                } else {
-                    None
-                };
+                    );
+                }
                 if let Some(o) = self.selected_object.and_then(|id| id.get(&self.world)) {
                     self.object_properties.load(o);
                     self.settings_tab = 3;
@@ -269,4 +278,26 @@ impl App {
             Err(e) => self.notice = Some(format!("Command rejected: {e}")),
         }
     }
+}
+
+#[test]
+fn inspecting_within_a_group_preserves_pending_profile_edits() {
+    let mut app = App::from_world(
+        Default::default(),
+        rust_playground::simulation::Simulation::empty(Default::default()).unwrap(),
+        Vec2::ZERO,
+    );
+    app.add_group_at([0.0, 0.0]);
+    app.add_group_at([10.0, 0.0]);
+    app.settings_tab = 3;
+    app.inspect_agent(0);
+    assert_eq!(app.settings_tab, 0);
+    app.settings_tab = 1;
+    app.settings.values[3] = "0.235".into();
+    app.inspect_agent(1);
+    assert_eq!(app.settings_tab, 1);
+    assert_eq!(app.settings.values[3], "0.235");
+    app.inspect_agent(10);
+    assert_eq!(app.selected_group, Some(1));
+    assert_eq!(app.settings.values[3], "1");
 }

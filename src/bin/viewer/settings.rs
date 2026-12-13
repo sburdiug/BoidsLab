@@ -1,7 +1,7 @@
 use super::{
-    App, FrameContext, MUTED, Tool,
+    App, FrameContext, MINT, MUTED, Tool,
     objects::{OBJECT_LABELS, ObjectProperties},
-    theme::{button, label},
+    theme::{button, fitted, label, tab},
 };
 use macroquad::{
     prelude::*,
@@ -10,12 +10,12 @@ use macroquad::{
 use rust_playground::simulation::{Config, Group, SpawnConfig};
 use std::str::FromStr;
 
-const LABELS: [&str; 17] = [
+pub(super) const LABELS: [&str; 17] = [
     "Agents",
     "Seed",
     "Spawn radius (m)",
     "Speed (m/s)",
-    "Time step (s)",
+    "Scene step (s)",
     "Boids response",
     "Separation weight",
     "Alignment weight",
@@ -32,6 +32,8 @@ const LABELS: [&str; 17] = [
 
 pub(super) struct Settings {
     pub(super) values: [String; 17],
+    pub(super) wall_width: String,
+    dragging: Option<usize>,
 }
 
 impl Default for Settings {
@@ -42,11 +44,59 @@ impl Default for Settings {
                 "0.25", "1", "15",
             ]
             .map(str::to_owned),
+            dragging: None,
+            wall_width: "0.2".into(),
         }
     }
 }
 
 impl Settings {
+    pub(super) fn numeric_input(&mut self, i: usize, x: f32, y: f32, width: f32) {
+        let text = &mut self.values[i];
+        widgets::Editbox::new(100 + i as u64, vec2(width, 26.0))
+            .position(vec2(x, y))
+            .multiline(false)
+            .ui(&mut root_ui(), text);
+        if i >= 2 && text.contains(',') {
+            *text = text.replace(',', ".");
+        }
+    }
+
+    fn slider(&mut self, i: usize, x: f32, y: f32, mouse: Vec2) {
+        // The text box accepts exact values beyond the slider's convenient range.
+        let (min, max, step) = match i {
+            3 | 10 => (0.05, 2.0, 0.05),
+            4 => (0.01, 0.25, 0.01),
+            5 | 14 => (0.0, 1.0, 0.01),
+            6 | 16 => (0.0, 25.0, 0.5),
+            7 | 8 | 15 => (0.0, 10.0, 0.1),
+            9 => (0.25, 30.0, 0.25),
+            11 => (0.01, 0.5, 0.01),
+            12 | 13 => (0.0, 2.0, 0.02),
+            _ => return,
+        };
+        let hovered = Rect::new(x, y - 6.0, 144.0, 12.0).contains(mouse);
+        if hovered && is_mouse_button_pressed(MouseButton::Left) {
+            self.dragging = Some(i);
+            root_ui().clear_input_focus();
+        }
+        let active = self.dragging == Some(i);
+        if active {
+            let t = f64::from(((mouse.x - x - 5.0) / 134.0).clamp(0.0, 1.0));
+            let value = min + ((max - min) * t / step).round() * step;
+            self.values[i] = ((value * 100.0).round() / 100.0).to_string();
+        }
+        draw_line(x + 5.0, y, x + 139.0, y, 2.0, MUTED);
+        if let Ok(value) = self.number::<f64>(i)
+            && value.is_finite()
+        {
+            let t = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
+            let knob = x + 5.0 + 134.0 * t;
+            draw_line(x + 5.0, y, knob, y, 2.0, MINT);
+            draw_circle(knob, y, if active || hovered { 5.0 } else { 4.0 }, MINT);
+        }
+    }
+
     fn number<T: FromStr>(&self, i: usize) -> Result<T, String> {
         self.values[i]
             .trim()
@@ -85,12 +135,16 @@ impl Settings {
         })
     }
     pub(super) fn load(&mut self, group: &Group) {
-        let c = group.config();
         let s = group.spawn();
-        self.values = [
-            s.count.to_string(),
-            s.seed.to_string(),
-            s.radius.to_string(),
+        self.values[0] = s.count.to_string();
+        self.values[1] = s.seed.to_string();
+        self.values[2] = s.radius.to_string();
+        self.load_profile(group.config());
+    }
+
+    pub(super) fn load_profile(&mut self, c: Config) {
+        self.dragging = None;
+        self.values[3..].clone_from_slice(&[
             c.speed.to_string(),
             c.dt.to_string(),
             c.turn_response.to_string(),
@@ -105,7 +159,7 @@ impl Settings {
             c.route_centering.to_string(),
             c.route_cohesion.to_string(),
             c.command_weight.to_string(),
-        ];
+        ]);
     }
     #[cfg(test)]
     pub(super) fn build(&self) -> Result<rust_playground::simulation::Simulation, String> {
@@ -147,18 +201,26 @@ impl Settings {
 impl App {
     pub(super) fn draw_settings(&mut self, ctx: FrameContext, mut apply_route: bool) {
         let FrameContext { can_command, .. } = ctx;
-        for (i, name) in ["Group", "Flight", "Swarm", "Scene", "Preset"]
+        if !is_mouse_button_down(MouseButton::Left) {
+            self.settings.dragging = None;
+        }
+        if self.world.groups().is_empty() && self.world.steps() > 0 {
+            self.settings.values[4] = self.world.config().dt.to_string();
+        }
+        for (i, name) in ["Group", "Flight", "Swarm", "Scene", "Preset", "Examples"]
             .into_iter()
             .enumerate()
         {
-            if button(
+            if tab(
                 name,
-                16.0 + i as f32 * 56.0,
-                246.0,
-                52.0,
-                true,
+                20.0 + (i % 3) as f32 * 103.0,
+                86.0 + (i / 3) as f32 * 42.0,
+                94.0,
                 self.settings_tab == i,
             ) {
+                if self.tool == Tool::Wall && i != 3 {
+                    self.finish_tool();
+                }
                 self.settings_tab = i;
             }
         }
@@ -168,20 +230,46 @@ impl App {
             2 => &[5, 6, 7, 8, 14, 15],
             _ => &[],
         };
+        if self.settings_tab <= 2 {
+            self.draw_group_header();
+        }
         for (slot, &i) in fields.iter().enumerate() {
-            let text = &mut self.settings.values[i];
-            let x = 16.0 + (slot % 2) as f32 * 140.0;
-            let y = 302.0 + (slot / 2) as f32 * if self.settings_tab == 1 { 40.0 } else { 44.0 };
-            label(LABELS[i], x, y, 16.0, MUTED);
-            widgets::Editbox::new(100 + i as u64, vec2(128.0, 26.0))
-                .position(vec2(x, y + 6.0))
-                .multiline(false)
-                .ui(&mut root_ui(), text);
+            let x = 20.0 + (slot % 2) as f32 * 156.0;
+            let y = 218.0 + (slot / 2) as f32 * 60.0;
+            fitted(LABELS[i], x, y, 14.0, 144.0, MUTED);
+            if i == 4 && (!self.world.groups().is_empty() || self.world.steps() > 0) {
+                fitted(&self.settings.values[i], x, y + 25.0, 16.0, 144.0, MUTED);
+            } else {
+                self.settings.numeric_input(i, x, y + 6.0, 144.0);
+                self.settings.slider(i, x, y + 40.0, ctx.mouse);
+            }
         }
         if self.settings_tab == 0 {
             self.draw_groups(ctx);
         }
         if self.settings_tab == 3 {
+            let wall = self.tool == Tool::Wall;
+            if button(
+                if wall { "Cancel [Esc]" } else { "Draw wall" },
+                20.0,
+                186.0,
+                144.0,
+                can_command && self.playback.state() == super::PlaybackState::Paused,
+                wall,
+            ) {
+                if wall {
+                    self.finish_tool();
+                } else {
+                    self.choose_tool(Tool::Wall);
+                    self.selected = None;
+                    self.notice = None;
+                }
+            }
+            fitted("Thickness (m)", 176.0, 190.0, 14.0, 144.0, MUTED);
+            widgets::Editbox::new(311, vec2(144.0, 26.0))
+                .position(vec2(176.0, 196.0))
+                .multiline(false)
+                .ui(&mut root_ui(), &mut self.settings.wall_width);
             for (i, (name, choice)) in [
                 ("Rectangle [O]", Tool::Rectangle),
                 ("Wind [W]", Tool::Wind),
@@ -193,14 +281,24 @@ impl App {
             {
                 if button(
                     name,
-                    16.0 + (i % 2) as f32 * 140.0,
-                    342.0 + (i / 2) as f32 * 38.0,
-                    128.0,
+                    20.0 + (i % 2) as f32 * 156.0,
+                    236.0 + (i / 2) as f32 * 46.0,
+                    144.0,
                     can_command,
                     self.tool == choice,
                 ) {
                     self.choose_tool(choice);
                 }
+            }
+            if self.tool == Tool::Wall {
+                label(
+                    "Drag on the canvas to draw a wall",
+                    20.0,
+                    346.0,
+                    15.0,
+                    MUTED,
+                );
+                return;
             }
             let context = self
                 .pending_object
@@ -213,11 +311,11 @@ impl App {
                 })
                 .unwrap_or(self.tool);
             for (slot, &i) in ObjectProperties::fields(context).iter().enumerate() {
-                let x = 16.0 + (slot % 2) as f32 * 140.0;
-                let y = 433.0 + (slot / 2) as f32 * 40.0;
-                label(OBJECT_LABELS[i], x, y, 14.0, MUTED);
-                widgets::Editbox::new(300 + i as u64, vec2(128.0, 22.0))
-                    .position(vec2(x, y + 4.0))
+                let x = 20.0 + (slot % 2) as f32 * 156.0;
+                let y = 346.0 + (slot / 2) as f32 * 58.0;
+                fitted(OBJECT_LABELS[i], x, y, 14.0, 144.0, MUTED);
+                widgets::Editbox::new(300 + i as u64, vec2(144.0, 26.0))
+                    .position(vec2(x, y + 6.0))
                     .multiline(false)
                     .ui(&mut root_ui(), &mut self.object_properties.values[i]);
             }
@@ -240,9 +338,9 @@ impl App {
                     .is_some();
             if button(
                 button_name,
-                16.0,
-                506.0,
-                128.0,
+                20.0,
+                458.0,
+                144.0,
                 can_command
                     && if context == Tool::Route {
                         !self.draft_route.is_empty()
@@ -279,7 +377,7 @@ impl App {
                     }
                 }
             }
-            if button("Clear objects", 156.0, 506.0, 128.0, can_command, false) {
+            if button("Clear objects", 176.0, 458.0, 144.0, can_command, false) {
                 match self.world.set_obstacle(None) {
                     Ok(()) => {
                         self.world.clear_fields();
@@ -295,19 +393,34 @@ impl App {
             self.draw_path_assignment(ctx);
         }
         if self.settings_tab == 4 {
-            self.draw_presets();
+            self.draw_presets(ctx.area);
         }
-        if self.settings_tab == 1
-            && button(
+        if self.settings_tab == 5 {
+            self.draw_examples(ctx.area);
+        }
+        if self.settings_tab == 1 {
+            if button(
                 "Apply profile",
-                16.0,
-                506.0,
-                268.0,
+                20.0,
+                458.0,
+                144.0,
                 self.can_edit_group(),
                 false,
-            )
-        {
-            self.apply_profile();
+            ) {
+                self.apply_profile();
+            }
+            if button(
+                "Revert profile",
+                176.0,
+                458.0,
+                144.0,
+                self.selected_group.is_some(),
+                false,
+            ) && let Some(group) = self.selected_group.and_then(|id| self.world.group(id))
+            {
+                self.settings.load_profile(group.config());
+                self.notice = None;
+            }
         }
         if apply_route && !self.draft_route.is_empty() {
             self.save_path();

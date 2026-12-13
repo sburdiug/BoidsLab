@@ -1,11 +1,70 @@
 use super::{
-    AgentState, Command, Simulation, SimulationError, collision::resolve_motion, math::*,
+    Agent, AgentState, Command, Simulation, SimulationError,
+    collision::resolve_motion,
+    logging::{Level, core_log, enabled},
+    math::*,
     spatial::SpatialIndex,
 };
 
 impl Simulation {
     /// A failed step leaves the entire previous state and clock unchanged.
     pub fn step(&mut self) -> Result<(), SimulationError> {
+        core_log!(
+            Debug,
+            self,
+            "step_begin from_step={} time_s={} agents={}",
+            self.steps,
+            self.time(),
+            self.agents.len()
+        );
+        let result = self.advance_step();
+        match &result {
+            Ok(()) => core_log!(
+                Debug,
+                self,
+                "step_commit step={} time_s={}",
+                self.steps,
+                self.time()
+            ),
+            Err(error) => core_log!(
+                Events,
+                self,
+                "step_failed from_step={} time_s={} error={error:?}",
+                self.steps,
+                self.time()
+            ),
+        }
+        result
+    }
+
+    fn needs_motion_step(&self) -> bool {
+        !self.wind_zones.is_empty()
+            || !self.noise_zones.is_empty()
+            || self
+                .groups
+                .iter()
+                .any(|g| !matches!(g.command(), Command::Hold | Command::Gather { .. }))
+            || self.agents.iter().any(|a| {
+                a.state == AgentState::Moving || a.velocity != [0.0; 2] || a.drift != [0.0; 2]
+            })
+    }
+
+    fn log_observation(&self, index: usize, agent: &Agent) {
+        core_log!(
+            Trace,
+            self,
+            "observation from_step={} agent_uid={} position={:?} measured={:?} wind={:?} waypoint={} route_offset={}",
+            self.steps,
+            agent.uid,
+            self.agents[index].position,
+            agent.position,
+            agent.drift,
+            agent.waypoint_index,
+            agent.route_offset
+        );
+    }
+
+    fn advance_step(&mut self) -> Result<(), SimulationError> {
         let steps = self
             .steps
             .checked_add(1)
@@ -13,17 +72,15 @@ impl Simulation {
         if !(steps as f64 * self.config.dt).is_finite() {
             return Err(SimulationError::NumericOverflow);
         }
+        let moving = self.needs_motion_step();
+        if !moving && !enabled(Level::Trace) {
+            self.steps = steps;
+            return Ok(());
+        }
         let mut next = self.agents.clone();
         let start_time = self.time();
         let mut contacts = Vec::new();
-        if self.groups.iter().any(|g| g.command() != Command::Hold)
-            || !self.wind_zones.is_empty()
-            || !self.noise_zones.is_empty()
-            || self
-                .agents
-                .iter()
-                .any(|a| a.velocity != [0.0; 2] || a.drift != [0.0; 2])
-        {
+        if moving {
             for agent in &mut next {
                 if agent.state != AgentState::Terminated {
                     agent.drift = self.wind_at(agent.position)?;
@@ -46,6 +103,7 @@ impl Simulation {
                     next[i].waypoint_index = agent.waypoint_index;
                     next[i].route_offset = agent.route_offset;
                 }
+                self.log_observation(i, agent);
             }
             let view = self
                 .groups
@@ -75,6 +133,17 @@ impl Simulation {
                         continue;
                     }
                     self.visible_neighbors(i, &observed, &grid, &mut neighbors);
+                    core_log!(
+                        Trace,
+                        self,
+                        "neighbors from_step={} agent_uid={} visible_uids={:?}",
+                        self.steps,
+                        agent.uid,
+                        neighbors
+                            .iter()
+                            .map(|&j| observed[j].uid)
+                            .collect::<Vec<_>>()
+                    );
                     if let Command::Spread { spacing } = command
                         && neighbors.iter().any(|&j| {
                             self.reacts_to(i, j)
@@ -99,29 +168,21 @@ impl Simulation {
                         } else if command == Command::FollowRoute {
                             self.route_goal(i, &neighbors, &observed)?
                         } else {
-                            let cached = agent.local_target.filter(|target| {
-                                neighbors.iter().all(|&j| {
-                                    norm(sub(*target, observed[j].position))
-                                        > 1.1
-                                            * (config.body_radius
-                                                + self.agent_config(j).body_radius)
-                                }) && !self.parking_path_blocked(i, *target, &neighbors, &observed)
-                                    && self
-                                        .obstacles
-                                        .iter()
-                                        .all(|o| o.distance(*target) > config.body_radius)
-                            });
-                            let target = match cached {
-                                Some(target) => target,
-                                None => self.local_goal(i, &neighbors, &observed)?,
-                            };
+                            let target = self.gather_goal(i, &neighbors, &observed)?;
                             agent.local_target = Some(target);
                             target
                         };
                         let mut velocity = self.steer(i, &neighbors, &observed, Some(goal))?;
                         if command == Command::FollowRoute {
-                            velocity =
-                                scale(velocity, self.route_speed_factor(i, &neighbors, &observed));
+                            let factor = self.route_speed_factor(i, &neighbors, &observed);
+                            core_log!(
+                                Trace,
+                                self,
+                                "route_speed from_step={} agent_uid={} factor={factor}",
+                                self.steps,
+                                agent.uid
+                            );
+                            velocity = scale(velocity, factor);
                         }
                         agent.velocity = velocity;
                         agent.settled_time = if norm(agent.velocity()) <= 0.001 * config.speed {
@@ -142,6 +203,13 @@ impl Simulation {
             }
             self.reconcile_controlled_requests(&observed, &mut next, &grid)?;
             contacts = resolve_motion(self, &mut next)?;
+        } else if self.groups.iter().any(|g| g.command() != Command::Hold) {
+            // Trace still includes observations for parked Gather groups.
+            for (i, agent) in next.iter().enumerate() {
+                if agent.state != AgentState::Terminated {
+                    self.log_observation(i, agent);
+                }
+            }
         }
         let changes: Vec<_> = self
             .agents
@@ -162,6 +230,27 @@ impl Simulation {
         }
         for change in changes {
             self.record(change);
+        }
+        if enabled(Level::Trace) {
+            for agent in &self.agents {
+                core_log!(
+                    Trace,
+                    self,
+                    "agent_commit step={steps} time_s={} group_uid={} agent_uid={} state={:?} position={:?} air={:?} wind={:?} hold={:?} target={:?} waypoint={} route_offset={} settled_s={}",
+                    self.time(),
+                    self.groups[agent.group_id].uid,
+                    agent.uid,
+                    agent.state,
+                    agent.position,
+                    agent.velocity,
+                    agent.drift,
+                    agent.hold_position,
+                    agent.local_target,
+                    agent.waypoint_index,
+                    agent.route_offset,
+                    agent.settled_time
+                );
+            }
         }
         Ok(())
     }
@@ -189,7 +278,7 @@ impl Simulation {
     ) -> Result<(), SimulationError> {
         let dt = self.config.dt;
         let mut neighbors = Vec::new();
-        for _ in 0..3 {
+        for pass in 1..=3 {
             let mut changed = false;
             for i in 0..next.len() {
                 let config = self.agent_config(i);
@@ -256,6 +345,14 @@ impl Simulation {
                     }
                 }
                 let velocity = replacement.unwrap_or([0.0; 2]);
+                core_log!(
+                    Trace,
+                    self,
+                    "reconcile from_step={} agent_uid={} pass={pass} preferred={original:?} chosen={velocity:?} fallback={}",
+                    self.steps,
+                    next[i].uid,
+                    replacement.is_none()
+                );
                 if velocity != original {
                     next[i].velocity = velocity;
                     next[i].settled_time = 0.0;

@@ -1,5 +1,5 @@
 use rust_playground::simulation::{
-    AgentState, Command, Config, Interaction, Rectangle, Route, Simulation, SpawnConfig,
+    Agent, AgentState, Command, Config, Interaction, Rectangle, Route, Simulation, SpawnConfig,
 };
 fn spawn(center: [f64; 2], count: usize, seed: u64) -> SpawnConfig {
     SpawnConfig {
@@ -9,6 +9,32 @@ fn spawn(center: [f64; 2], count: usize, seed: u64) -> SpawnConfig {
         radius: 0.001,
     }
 }
+#[test]
+fn new_world_only_inherits_position_and_heading_from_a_moving_agent() {
+    let config = Config::default();
+    let mut world = Simulation::empty(config).unwrap();
+    world
+        .add_group(config, spawn([0.0; 2], 1, 7), Command::Hold)
+        .unwrap();
+    world
+        .add_group(
+            config,
+            spawn([2.0, 0.0], 1, 8),
+            Command::Gather {
+                center: [4.0, 0.0],
+                radius: 0.5,
+            },
+        )
+        .unwrap();
+    world.step().unwrap();
+    let copied = world.agents()[1];
+    let fresh = Agent::new(copied.position(), copied.air_velocity()).unwrap();
+    let mut rebuilt = Simulation::new(config, vec![copied]).unwrap();
+    let expected = Simulation::new(config, vec![fresh]).unwrap();
+    assert_eq!(rebuilt.agents(), expected.agents());
+    rebuilt.step().unwrap();
+}
+
 #[test]
 fn removing_a_group_reindexes_agents_and_directed_interactions() {
     let config = Config::default();

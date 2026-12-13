@@ -42,7 +42,7 @@ impl Default for Config {
 }
 
 impl Config {
-    pub(super) fn validate(self) -> Result<(), SimulationError> {
+    pub(crate) fn validate(self) -> Result<(), SimulationError> {
         let positive = [
             self.dt,
             self.speed,
