@@ -1,4 +1,6 @@
-use super::{Agent, AgentState, Command, Config, Simulation, SimulationError, math::*};
+use super::{
+    Agent, AgentState, Command, Config, Simulation, SimulationError, logging::core_log, math::*,
+};
 
 /// Steering from the current model tick, before collision resolution.
 #[derive(Debug, PartialEq)]
@@ -124,12 +126,20 @@ impl Simulation {
         let desired_speed =
             goal_offset.map_or(config.speed, |v| (norm(v) / config.dt).min(config.speed));
         if goal_offset.is_some() && desired_speed < 1e-10 {
-            return Ok(limited(scale(agent.drift, -1.0), config.speed));
+            let velocity = limited(scale(agent.drift, -1.0), config.speed);
+            core_log!(
+                Trace,
+                self,
+                "steer_at_goal from_step={} agent_uid={} goal={goal:?} air={velocity:?}",
+                self.steps,
+                agent.uid
+            );
+            return Ok(velocity);
         }
-        let (contributions, _, _) =
+        let (contributions, separation_neighbors, social_neighbors) =
             self.rule_contributions(index, neighbors, observed, config, command)?;
         let mut request = contributions.into_iter().fold([0.0; 2], add);
-        let command = match command {
+        let command_direction = match command {
             Command::Flock => [0.0; 2],
             Command::Move(direction) => direction,
             Command::Gather { .. }
@@ -137,7 +147,8 @@ impl Simulation {
             | Command::Hold
             | Command::FollowRoute => goal_offset.and_then(unit).unwrap_or([0.0; 2]),
         };
-        request = add(request, scale(command, config.command_weight));
+        let command_vector = scale(command_direction, config.command_weight);
+        request = add(request, command_vector);
         if !finite(request) {
             return Err(SimulationError::NumericOverflow);
         }
@@ -145,44 +156,65 @@ impl Simulation {
             .or_else(|| unit(request))
             .unwrap_or([1.0, 0.0]);
         let mut desired = unit(request).unwrap_or(current);
+        core_log!(
+            Trace,
+            self,
+            "steer_request from_step={} agent_uid={} command={command:?} goal={goal:?} rules={contributions:?} separation_neighbors={separation_neighbors} social_neighbors={social_neighbors} command_vector={command_vector:?} desired={desired:?} speed_m_s={desired_speed}",
+            self.steps,
+            agent.uid
+        );
         if config.obstacle_weight > 0.0 {
-            let mut wall: Option<(f64, [f64; 2])> = None;
-            for obstacle in &self.obstacles {
+            let mut wall = None;
+            for obstacle in self.walls() {
+                let obstacle_id = obstacle.id;
                 let distance = obstacle.distance(agent.position);
                 if distance > config.neighbor_radius {
+                    core_log!(
+                        Trace,
+                        self,
+                        "obstacle_query from_step={} agent_uid={} obstacle={obstacle_id} distance_m={distance} visible=false",
+                        self.steps,
+                        agent.uid
+                    );
                     continue;
                 }
                 let guide = goal.unwrap_or_else(|| {
                     add(
                         agent.position,
-                        scale(
-                            desired,
-                            config.neighbor_radius + obstacle.width().hypot(obstacle.length()),
-                        ),
+                        scale(desired, config.neighbor_radius + obstacle.extent),
                     )
                 });
-                if obstacle.crosses(
+                let crosses = obstacle.crosses(
                     agent.position,
                     guide,
                     config.body_radius + config.obstacle_clearance,
-                )? {
-                    let waypoint = obstacle.detour(
-                        agent.position,
-                        guide,
-                        config.body_radius,
-                        config.obstacle_clearance,
-                    )?;
-                    if wall.is_none_or(|(old, _)| distance < old) {
-                        wall = Some((distance, waypoint));
-                    }
+                )?;
+                core_log!(
+                    Trace,
+                    self,
+                    "obstacle_query from_step={} agent_uid={} obstacle={obstacle_id} distance_m={distance} visible=true crosses={crosses} guide={guide:?}",
+                    self.steps,
+                    agent.uid
+                );
+                if crosses && wall.is_none_or(|(_, old, _)| distance < old) {
+                    wall = Some((obstacle, distance, guide));
                 }
             }
-            if let Some((_, waypoint)) = wall {
+            if let Some((obstacle, distance, guide)) = wall {
+                let obstacle_id = obstacle.id;
+                let waypoint = obstacle.detour(agent.position, guide, config)?;
                 let detour = unit(sub(waypoint, agent.position)).unwrap_or(desired);
                 let strength = config.obstacle_weight.min(1.0);
                 desired = unit(add(scale(desired, 1.0 - strength), scale(detour, strength)))
                     .unwrap_or(detour);
                 let ground = scale(desired, desired_speed);
+                core_log!(
+                    Debug,
+                    self,
+                    "obstacle_detour from_step={} agent_uid={} obstacle={obstacle_id} distance_m={distance} waypoint={waypoint:?} strength={strength} steering={ground:?}",
+                    self.steps,
+                    agent.uid
+                );
                 if goal.is_none() {
                     return Ok(ground);
                 }
@@ -215,6 +247,13 @@ impl Simulation {
             ground
         };
         if goal.is_none() {
+            core_log!(
+                Trace,
+                self,
+                "steer_selected from_step={} agent_uid={} air={velocity:?}",
+                self.steps,
+                agent.uid
+            );
             Ok(velocity)
         } else {
             self.safe_velocity(index, neighbors, observed, velocity)
@@ -261,12 +300,20 @@ impl Simulation {
                 )?
                 .is_some()
                 {
+                    core_log!(
+                        Trace,
+                        self,
+                        "candidate_rejected from_step={} agent_uid={} sample={sample} air={candidate:?} blocking_agent_uid={}",
+                        self.steps,
+                        agent.uid,
+                        other.uid
+                    );
                     safe = false;
                     break;
                 }
             }
             if safe {
-                for wall in &self.obstacles {
+                for (obstacle_id, wall) in self.obstacles.iter().enumerate() {
                     if config.obstacle_weight > 0.0
                         && wall.distance(agent.position) <= config.neighbor_radius
                         && wall
@@ -278,15 +325,36 @@ impl Simulation {
                             )?
                             .is_some()
                     {
+                        core_log!(
+                            Trace,
+                            self,
+                            "candidate_rejected from_step={} agent_uid={} sample={sample} air={candidate:?} blocking_obstacle={obstacle_id}",
+                            self.steps,
+                            agent.uid
+                        );
                         safe = false;
                         break;
                     }
                 }
             }
             if safe {
+                core_log!(
+                    Trace,
+                    self,
+                    "steer_selected from_step={} agent_uid={} sample={sample} preferred={preferred:?} air={candidate:?}",
+                    self.steps,
+                    agent.uid
+                );
                 return Ok(candidate);
             }
         }
+        core_log!(
+            Trace,
+            self,
+            "steer_fallback from_step={} agent_uid={} preferred={preferred:?} air=[0, 0]",
+            self.steps,
+            agent.uid
+        );
         Ok([0.0; 2])
     }
 }

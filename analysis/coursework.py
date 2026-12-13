@@ -38,6 +38,8 @@ VALIDATION_SEEDS = (46127, 89387, 110503, 174721, 247247, 312319, 391271, 432451
 TRANSFER_SEEDS = (17011, 27011, 37003, 47017)
 CONFIRMATION_SEEDS = (810001, 810013, 810029, 810041, 810053, 810067,
                       810079, 810091, 810109, 810121, 810137, 810149)
+OPERATING_REGION_SEEDS = (1010003, 1010011, 1010027, 1010033, 1010049, 1010063,
+                          1010081, 1010093, 1010101, 1010119, 1010131, 1010147)
 TRANSFER_PROFILES = ((20, 3, 1), (4, 2, 0.75), (10, 1, 3))
 TRANSFER_SPEEDS = (0.2, 0.6)
 TRANSFER_TURNS = (0.05, 0.20)
@@ -167,6 +169,15 @@ def parameter_transfer_confirmation_cases():
         yield case._replace(seed=seed, dt_s=dt)
 
 
+def operating_region_cases():
+    assert len(set(OPERATING_REGION_SEEDS)) == 12
+    assert set(OPERATING_REGION_SEEDS).isdisjoint(
+        (*SEEDS, *FORMATION_SEEDS, *VALIDATION_SEEDS, *TRANSFER_SEEDS, *CONFIRMATION_SEEDS))
+    templates = (case for case in parameter_transfer_long_cases() if case.seed == TRANSFER_SEEDS[0])
+    for template, seed in itertools.product(templates, OPERATING_REGION_SEEDS):
+        yield template._replace(seed=seed, dt_s=DT, separation_radius_m=SEPARATION, checkpoints_s=(300,))
+
+
 def time_step_cases():
     for (spawn, view, speed, horizon), dt, seed in itertools.product(
             ((3, 3, 0.1, 60), (3, 3, 0.15, 60), (30, 15, 1, 180)),
@@ -209,6 +220,16 @@ def time_step_confirmation_cases():
         yield case._replace(seed=seed, horizon_s=300, checkpoints_s=(300,))
 
 
+def time_step_matched_cases():
+    # Replay the two controls so run_cases checks all three initial states together.
+    for case in time_step_confirmation_cases():
+        if case.dt_s == DT:
+            yield case
+        elif case.dt_s == 0.025:
+            yield case
+            yield case._replace(turn_response=second_matched_turn(case.dt_s))
+
+
 def time_step_anchor_cases():
     wide_cases = (case for case in validation_cases() if case.spawn_m == 30)
     for case in itertools.chain(formation_cases(), wide_cases):
@@ -237,6 +258,13 @@ def rule_cases():
         yield Case(*REFERENCE[:4], *weights, seed)
 
 
+def rule_window_cases():
+    # Repeat only the matched rule ablations from table 8, recording the final window.
+    for case in rule_cases():
+        if case.seed in FORMATION_SEEDS:
+            yield case._replace(horizon_s=60, checkpoints_s=(60,))
+
+
 def refinement_cases():
     profiles = itertools.chain(itertools.product(*REFINED_WEIGHTS), SCALED_REFERENCE)
     for weights, seed in itertools.product(profiles, SEEDS):
@@ -256,6 +284,13 @@ def density_cases():
         radii = dict.fromkeys((3, 3 * math.sqrt(n / 20)))
         for radius, seed in itertools.product(radii, FORMATION_SEEDS):
             yield Case(n, radius, *REFERENCE[2:], seed)
+
+
+def density_view_cases():
+    for case in density_cases():
+        if case.agents == 80 and case.spawn_m == 6:
+            for view in (case.view_m, case.spawn_m):
+                yield case._replace(view_m=view, horizon_s=300, checkpoints_s=(60, 300))
 
 
 def adjacency(positions, radius):
@@ -446,6 +481,16 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
+def save_figure(fig, path, *, dpi):
+    from matplotlib.ticker import FuncFormatter, ScalarFormatter
+
+    for ax in fig.axes:
+        for axis in (ax.xaxis, ax.yaxis):
+            if isinstance(axis.get_major_formatter(), ScalarFormatter):
+                axis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}".replace(".", ",")))
+    fig.savefig(path, dpi=dpi)
+
+
 def view_formation_figure(path, traces):
     import matplotlib.pyplot as plt
 
@@ -480,25 +525,25 @@ def view_formation_figure(path, traces):
                 ax.set_ylabel(f"Огляд {view:g} м".replace(".", ",") + "\ny, м")
             if i == len(views) - 1:
                 ax.set_xlabel("x, м")
-    fig.savefig(path, dpi=165)
+    save_figure(fig, path, dpi=165)
     plt.close(fig)
 
 
-def draw_story_frame(ax, agents, limits, time, sample):
+def draw_story_frame(ax, agents, limits, time, sample, marker_scale=1):
     live = [a for a in agents if a["state"] != "terminated"]
     positions = np.array([a["position"] for a in live]).reshape(-1, 2)
     dead = np.array([a["position"] for a in agents if a["state"] == "terminated"]).reshape(-1, 2)
     components = sorted(connected_components(adjacency(positions, LINK)), key=len, reverse=True)
     largest = len(components[0]) if components else 0
     assert (len(live), largest) == (sample["survivors"], sample["largest_component"])
-    ax.scatter(*dead.T, marker="x", color="#8a9097", s=9, linewidths=.6)
+    ax.scatter(*dead.T, marker="x", color="#8a9097", s=9 * marker_scale**2, linewidths=.6)
     for i, members in enumerate(components):
         color = ("#007d72", "#b75a22", "#5865af")[i] if i < 3 else "#a2a8b1"
         points = positions[members]
         velocity = np.array([live[j]["velocity"] for j in members])
         headings = velocity / np.maximum(np.linalg.norm(velocity, axis=1, keepdims=True), 1e-12)
         ax.quiver(*points.T, *headings.T, color=color, angles="xy", scale_units="width",
-                  scale=24, width=.008)
+                  scale=24 / marker_scale, width=.008 * marker_scale)
     ax.set(xlim=limits[0], ylim=limits[1], aspect="equal", xlabel="x, м",
            title=f"{time:g} с · живі {len(live)}, група {largest}".replace(".", ","))
     ax.title.set_fontsize(9)
@@ -549,7 +594,7 @@ def story_figures(output, traces):
         title = (f"Seed {case.seed} · старт {case.spawn_m:g} м · огляд {case.view_m:g} м · "
                  f"{case.speed_m_s:g} м/с")
         fig.suptitle(title.replace(".", ","), fontsize=12)
-        fig.savefig(output / f"coursework-story-{number}.png", dpi=180)
+        save_figure(fig, output / f"coursework-story-{number}.png", dpi=180)
         plt.close(fig)
 
 
@@ -566,7 +611,7 @@ def paired_figure(path, traces):
         assert len(times) == len(snapshots)
         for j, (time, agents) in enumerate(zip(times, snapshots)):
             ax = fig.add_subplot(grid[2*i, j])
-            draw_story_frame(ax, agents, limits, time, by_time[time])
+            draw_story_frame(ax, agents, limits, time, by_time[time], marker_scale=1.6)
             ax.xaxis.set_major_locator(MaxNLocator(nbins=2, prune="both"))
             ax.tick_params(labelsize=8)
             if j == 0:
@@ -576,7 +621,7 @@ def paired_figure(path, traces):
         ax.set(xlim=(0, case.horizon_s), title=f"{case.speed_m_s:g} м/с".replace(".", ","))
     fig.suptitle("Два запуски з початку · seed 619 · старт і огляд 3 м", fontsize=12)
     fig.legend(*ax.get_legend_handles_labels(), loc="outside lower center", ncol=3, fontsize=8)
-    fig.savefig(path, dpi=180)
+    save_figure(fig, path, dpi=180)
     plt.close(fig)
 
 
@@ -738,7 +783,7 @@ def time_step_long_figure(path, traces):
     axes[-1].set_xlabel("Час, с")
     fig.suptitle("Збирання рою за трьох кроків часу · seed 99")
     fig.legend(*axes[0].get_legend_handles_labels(), loc="outside lower center", ncol=3)
-    fig.savefig(path, dpi=180)
+    save_figure(fig, path, dpi=180)
     plt.close(fig)
 
 
@@ -763,7 +808,7 @@ def scale_figure(path, rows):
     for ax in axes[-1]:
         ax.set_xlabel("Швидкість, м/с")
     fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=2)
-    fig.savefig(path, dpi=165)
+    save_figure(fig, path, dpi=165)
     plt.close(fig)
 
 
@@ -797,7 +842,7 @@ def formation_time_figure(path, rows):
     for ax in axes[-1]:
         ax.set_xlabel("Час, с")
     fig.legend(lines.values(), lines.keys(), loc="outside lower center", ncol=3, fontsize=8)
-    fig.savefig(path, dpi=165)
+    save_figure(fig, path, dpi=165)
     plt.close(fig)
 
 
@@ -838,11 +883,8 @@ def regime_map(path, rows, planned_per_cell):
                 if i == 1 and j == 1:
                     fig.colorbar(im, ax=axes[:, offset:offset+2], orientation="horizontal", shrink=.7,
                                  label="Виконали умову в останні 3 с" if offset == 0 else "Частка живих на 300 с")
-    valid = len(rows)
-    planned = 24 * planned_per_cell
-    fig.suptitle(f"Формування й виживаність до 300 с\nЗаплановано {planned} · валідні {valid} · "
-                 f"без валідного результату {planned - valid}", fontsize=12)
-    fig.savefig(path, dpi=180)
+    fig.suptitle("Формування й виживаність до 300 с", fontsize=12)
+    save_figure(fig, path, dpi=180)
     plt.close(fig)
 
 
@@ -852,6 +894,27 @@ def wilson(success, count):
     center = (p + z*z / (2*count)) / (1 + z*z/count)
     half = z * math.sqrt(p*(1-p)/count + z*z/(4*count*count)) / (1 + z*z/count)
     return max(0, center-half), min(1, center+half)
+
+
+def operating_region_summary(rows):
+    for (spawn, speed), group in itertools.groupby(rows, key=lambda row: (row["spawn_m"], row["speed_m_s"])):
+        trials = list(group)
+        count = len(trials)
+        assert len({row["seed"] for row in trials}) == count
+        assert all((row["contacts"] == 0) == (row["survivors"] == row["agents"]) for row in trials)
+        report = {"spawn_m": spawn, "speed_m_s": speed, "trials": count,
+                  "mean_survival": mean(row["survivors"] / row["agents"] for row in trials),
+                  "mean_contacts": mean(row["contacts"] for row in trials)}
+        endpoints = {
+            "zero_contact": sum(row["contacts"] == 0 for row in trials),
+            "zero_contact_and_formed": sum(row["contacts"] == 0 and row["stable_80_at_300_s"] for row in trials),
+            "high_survival_and_formed": sum(100 * row["survivors"] >= 95 * row["agents"]
+                                            and row["stable_80_at_300_s"] for row in trials),
+        }
+        for endpoint, successes in endpoints.items():
+            report[endpoint] = successes
+            report[f"{endpoint}_lo95"], report[f"{endpoint}_hi95"] = wilson(successes, count)
+        yield report
 
 
 def validation_outputs(output, rows, binary):
@@ -887,7 +950,7 @@ def validation_outputs(output, rows, binary):
            xlabel="Частка виконань за останні 3 с · 95% інтервали Вілсона")
     ax.invert_yaxis()
     ax.grid(axis="x", alpha=.25)
-    fig.savefig(output / "coursework-regime-validation.png", dpi=180)
+    save_figure(fig, output / "coursework-regime-validation.png", dpi=180)
     plt.close(fig)
     wide = grouped[VALIDATION_CELLS[2]]
     formed = [r for r in wide if r["formed_80_s"] is not None]
@@ -948,12 +1011,13 @@ def view_speed_figure(path, rows, profiles=PROFILES, metric="formed_80_s"):
     population = "живих агентів" if metric == "formed_80_living_s" else "початкового складу"
     fig.colorbar(image, ax=list(axes.flat)[:len(profiles)],
                  label=f"Частка успіхів за порога 80% {population}", shrink=0.85)
-    fig.savefig(path, dpi=165)
+    save_figure(fig, path, dpi=165)
     plt.close(fig)
 
 
 def formation_figures(output, rows, traces):
     import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator
 
     reference = [r for r in rows if r["speed_m_s"] == REFERENCE[3]]
     successes = [r for r in reference if r["formed_80_s"] is not None]
@@ -987,7 +1051,7 @@ def formation_figures(output, rows, traces):
         ax.grid(alpha=0.16)
     axes[0].legend(loc="lower right", ncol=3, fontsize=8)
     axes[-1].set_xlabel("Час, с")
-    fig.savefig(output / "coursework-formation-process.png", dpi=165)
+    save_figure(fig, output / "coursework-formation-process.png", dpi=165)
     plt.close(fig)
 
     fig, axes = plt.subplots(2, 6, figsize=(13, 5), layout="constrained")
@@ -1007,9 +1071,11 @@ def formation_figures(output, rows, traces):
             ax.set(title=f"{t} с", xlim=(lo[0], hi[0]), ylim=(lo[1], hi[1]), aspect="equal")
             ax.tick_params(labelsize=7, labelleft=i == 0)
             if i == 0:
+                ax.yaxis.set_major_locator(MaxNLocator(nbins=3))
+                ax.tick_params(axis="y", left=True, labelleft=True)
                 ax.set_ylabel(f"Seed {case.seed} · y, м")
             ax.set_xlabel("x, м", fontsize=8)
-    fig.savefig(output / "coursework-formation-snapshots.png", dpi=165)
+    save_figure(fig, output / "coursework-formation-snapshots.png", dpi=165)
     plt.close(fig)
     write_csv(output / "formation-examples.csv", curve_rows)
 
@@ -1043,7 +1109,7 @@ def rules_figure(path, rows):
         ax.set_ylabel("Вирівнювання")
     fig.colorbar(rate_image, ax=axes[0], label="Частка сформованих роїв", shrink=0.86)
     fig.colorbar(size_image, ax=axes[1], label="Компонента на 60 с", shrink=0.86)
-    fig.savefig(path, dpi=165)
+    save_figure(fig, path, dpi=165)
     plt.close(fig)
 
 
@@ -1071,7 +1137,7 @@ def density_figure(path, rows):
     for ax in axes[-1]:
         ax.set_xlabel("Початкова чисельність")
     fig.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncol=2)
-    fig.savefig(path, dpi=165)
+    save_figure(fig, path, dpi=165)
     plt.close(fig)
 
 
@@ -1117,26 +1183,29 @@ def parameter_transfer_figure(path, rows):
     color_axis = fig.add_axes([0.86, 0.19, 0.022, 0.59])
     colorbar = fig.colorbar(image, cax=color_axis, ticks=np.linspace(0, 1, 5), format="{x:.0%}")
     colorbar.ax.tick_params(labelsize=9)
-    fig.savefig(path, dpi=180)
+    save_figure(fig, path, dpi=180)
     plt.close(fig)
 
 
 def main():
     cases = {"view-speed": view_speed_cases, "view-speed-profiles": view_speed_profile_cases,
              "scale": scale_cases, "view-formation": view_formation_cases, "formation-time": formation_time_cases,
-             "formation": formation_cases, "rules": rule_cases,
+             "formation": formation_cases, "rules": rule_cases, "rule-windows": rule_window_cases,
              "density": density_cases, "refine-rules": refinement_cases, "separation-radius": separation_radius_cases,
+             "density-view": density_view_cases,
              "time-step": time_step_cases, "time-step-long": time_step_long_cases,
              "turn-response": turn_response_cases,
              "time-step-confirmation": time_step_confirmation_cases, "time-step-anchors": time_step_anchor_cases,
-             "time-step-speed": time_step_speed_cases,
+             "time-step-speed": time_step_speed_cases, "time-step-matched": time_step_matched_cases,
              "link-sensitivity": link_sensitivity_cases,
              "stories": story_cases, "paired": paired_cases, "validation": validation_cases,
              "parameter-transfer": parameter_transfer_cases, "parameter-transfer-long": parameter_transfer_long_cases,
-             "parameter-transfer-confirmation": parameter_transfer_confirmation_cases}
+             "parameter-transfer-confirmation": parameter_transfer_confirmation_cases,
+             "operating-region": operating_region_cases}
     study_seeds = {"view-speed": SEEDS, "view-speed-profiles": SEEDS, "scale": SEEDS, "rules": SEEDS, "refine-rules": SEEDS,
                    "separation-radius": FORMATION_SEEDS, "formation-time": SEEDS,
-                   "parameter-transfer": TRANSFER_SEEDS, "parameter-transfer-long": TRANSFER_SEEDS}
+                   "parameter-transfer": TRANSFER_SEEDS, "parameter-transfer-long": TRANSFER_SEEDS,
+                   "operating-region": OPERATING_REGION_SEEDS}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("study", choices=cases)
     parser.add_argument("--binary", type=Path,
@@ -1164,18 +1233,33 @@ def main():
             row["survival_fraction"] = row["survivors"] / row["agents"]
     if args.study == "parameter-transfer-confirmation":
         write_csv(args.output / "parameter-transfer-confirmation-pairs.csv", list(parameter_transfer_confirmation_pairs(rows)))
+    if args.study == "operating-region":
+        assert len(rows) == 4 * (len(OPERATING_REGION_SEEDS) if args.seed is None else 1)
+        write_csv(args.output / "operating-region-summary.csv", list(operating_region_summary(rows)))
     if args.study == "time-step-long":
         check_time_step_history(rows)
         for row, (curve, _) in zip(rows, traces.values(), strict=True):
             row["components_300_s"] = curve[-1]["components"]
     if args.study == "turn-response":
         check_turn_response_history(rows)
-    if args.study in ("turn-response", "time-step-confirmation"):
+    if args.study in ("turn-response", "time-step-confirmation", "time-step-matched"):
         if args.study == "time-step-confirmation":
             assert len(rows) == 96
         for row in rows:
             row["turn_mode"] = turn_mode(row["dt_s"], row["turn_response"])
-        write_csv(args.output / f"{args.study}-pairs.csv", list(turn_response_pairs(rows)))
+        pairs = list(turn_response_pairs(rows))
+        if args.study == "time-step-matched":
+            # Keep the 24 additional outcomes separate from the 48 existing controls.
+            with (ROOT / "docs/experiments/time-step-confirmation.csv").open(encoding="utf-8") as file:
+                controls = [r for r in csv.DictReader(file) if float(r["dt_s"]) in (DT, 0.025)]
+            replay = [r for r in rows if r["turn_mode"] != "second-matched"]
+            assert len(controls) == len(replay) == 48
+            for old, new in zip(controls, replay, strict=True):
+                assert old == {k: "" if v is None else str(v) for k, v in new.items()}, (old, new)
+            rows = [r for r in rows if r["turn_mode"] == "second-matched"]
+            pairs = [p for p in pairs if p["turn_mode"] == "second-matched"]
+            assert len(rows) == 24 and len(pairs) == 48
+        write_csv(args.output / f"{args.study}-pairs.csv", pairs)
     if args.study == "time-step-anchors":
         compare_time_step_anchors(rows)
     if args.study == "time-step-speed":

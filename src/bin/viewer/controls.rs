@@ -1,6 +1,7 @@
 use super::{
-    App, FrameContext, HEADER, MUTED, Marker, PANEL, SELECTED, SURFACE, TEXT, Tool,
-    theme::{button, label},
+    App, FrameContext, HEADER, MINT, MUTED, Marker, PANEL, SELECTED, SURFACE, TEXT, Tool,
+    locale::tr,
+    theme::{LINE, button, centered, fitted, label, panel},
 };
 use macroquad::{
     prelude::*,
@@ -12,109 +13,157 @@ use rust_playground::{
 };
 
 impl App {
-    pub(super) fn draw_playback(&mut self) -> bool {
-        draw_rectangle(0.0, 0.0, PANEL, screen_height(), SURFACE);
-        draw_rectangle(0.0, 0.0, screen_width(), HEADER, SURFACE);
-        label("BOIDSLAB", 16.0, 32.0, 25.0, TEXT);
-        label("2D / fixed-step core", 16.0, 55.0, 17.0, MUTED);
-        if button(
-            "New scene",
-            screen_width() - 284.0,
-            14.0,
-            128.0,
-            self.playback.state() != PlaybackState::Running,
-            false,
-        ) {
-            self.new_scene();
+    pub(super) fn group_counts(&self) -> String {
+        let group = self.selected_group.and_then(|id| self.world.group(id));
+        let agents = self.world.agents();
+        let agents = group.map_or(agents, |g| &agents[g.agent_range()]);
+        if agents.is_empty() {
+            return tr("No groups").into_owned();
         }
-        if button(
-            "Reset view",
-            screen_width() - 144.0,
-            14.0,
-            128.0,
-            true,
-            false,
-        ) {
-            self.camera = [0.0; 2];
-            self.zoom_steps = 0.0;
-            self.zoom = 80.0;
-        }
-        label(
-            &format!(
-                "{:?}  /  time {:.2}s  /  step {}",
-                self.playback.state(),
-                self.world.time(),
-                self.world.steps()
-            ),
-            PANEL + 20.0,
-            31.0,
-            23.0,
-            TEXT,
-        );
-        let counts = |state| {
-            self.world
-                .agents()
+        let count = |state| agents.iter().filter(|a| a.state() == state).count();
+        let arrived = count(AgentState::Arrived);
+        let lost = count(AgentState::Terminated);
+        let n = agents.len();
+        let scope = group.map_or_else(|| tr("Scene").into_owned(), |g| format!("G{}", g.id()));
+        let details = if let Some(Command::Gather { center, radius }) = group.map(|g| g.command()) {
+            let inside = agents
                 .iter()
-                .filter(|a| a.state() == state)
-                .count()
+                .filter(|a| {
+                    let [x, y] = a.position();
+                    a.state() != AgentState::Terminated
+                        && (x - center[0]).hypot(y - center[1]) <= radius
+                })
+                .count();
+            format!(
+                "{} {arrived}/{n}    {} {inside}/{n}",
+                tr("Arrived"),
+                tr("Inside")
+            )
+        } else {
+            format!(
+                "{} {}    {} {arrived}",
+                tr("Moving"),
+                n - arrived - lost,
+                tr("Arrived")
+            )
         };
-        label(
-            &format!(
-                "Moving {}    Hovering {}    Terminated {}    Zoom {:.0}%",
-                counts(AgentState::Moving),
-                counts(AgentState::Arrived),
-                counts(AgentState::Terminated),
-                self.zoom / 80.0 * 100.0
-            ),
-            PANEL + 20.0,
-            57.0,
-            18.0,
-            MUTED,
-        );
-        label("PLAYBACK", 16.0, 96.0, 17.0, MUTED);
-        if self.playback.backlog_seconds() > 2.0 * self.world.config().dt {
-            label(
-                &format!("Lag {:.1}s", self.playback.backlog_seconds()),
-                156.0,
-                96.0,
-                16.0,
-                SELECTED,
-            );
+        format!("{scope}    {details}    {} {lost}", tr("Terminated"))
+    }
+
+    pub(super) fn draw_playback(&mut self, area: Rect) -> bool {
+        draw_rectangle(0., 0., PANEL, screen_height(), SURFACE);
+        draw_rectangle(PANEL, 0., area.w, HEADER, SURFACE);
+        draw_rectangle(PANEL, 76., area.w, HEADER - 76., super::BG);
+        draw_line(PANEL, 0., PANEL, screen_height(), 1., LINE);
+        draw_line(20., 76., 320., 76., 1., LINE);
+        draw_line(20., 173., 320., 173., 1., LINE);
+        draw_line(PANEL, HEADER, screen_width(), HEADER, 1., LINE);
+        for (x, y, r, c) in [
+            (37., 31., 13., MINT),
+            (23., 45., 7., TEXT),
+            (43., 50., 6., MINT),
+        ] {
+            draw_triangle(vec2(x + r, y - r), vec2(x - r, y), vec2(x, y + r), c);
         }
-        let at_horizon = self
-            .experiment_horizon
-            .is_some_and(|end| self.world.steps() >= end);
-        let enabled =
-            self.playback.state() != PlaybackState::Stopped && self.error.is_none() && !at_horizon;
+        label("BoidsLab", 64., 47., 26., TEXT);
+        let (state, color) = match self.playback.state() {
+            PlaybackState::Running => ("Running", MINT),
+            PlaybackState::Paused => ("Paused", SELECTED),
+            PlaybackState::Stopped => ("Stopped", super::DEAD),
+        };
+        let badge = Rect::new(209., 22., 111., 32.);
+        panel(badge, super::BG);
+        draw_circle(223., 38., 3.5, color);
+        centered(state, Rect::new(232., 22., 84., 32.), 15., color);
+
+        let left = PANEL + 20.;
+        let right = screen_width() - 20.;
+        let w = area.w - 300.;
+        let mut time = format!(
+            "{:.1} {}    ·    {} {}    ·    {} {:.0}%",
+            self.world.time(),
+            tr("s"),
+            tr("Step"),
+            self.world.steps(),
+            tr("Zoom"),
+            self.zoom / 80. * 100.
+        );
+        if self.playback.backlog_seconds() > 2. * self.world.config().dt {
+            time.push_str(&format!(
+                "    {} {:.1} {}",
+                tr("Lag"),
+                self.playback.backlog_seconds(),
+                tr("s")
+            ));
+        }
+        fitted(&time, left, 99., 16., w, MUTED);
+        fitted(&self.group_counts(), left, 123., 17., w, TEXT);
+        if button("Fit scene", right - 248., 88., 119., true, false) {
+            self.fit_scene(area);
+        }
+        if self.replace_button("New scene", right - 119., 88., 119.) {
+            self.new_scene();
+            self.fit_scene(area);
+        }
+
+        let at_horizon = self.experiment_horizon == Some(self.world.steps());
+        let enabled = self.playback.state() != PlaybackState::Stopped && self.error.is_none();
+        let compact = area.w < 820.;
         let run_label = if self.playback.state() == PlaybackState::Running {
-            "Pause [F5]"
+            if compact { "Pause" } else { "Pause [F5]" }
         } else if at_horizon {
-            "Horizon reached"
+            "Continue"
+        } else if compact {
+            "Run"
         } else {
             "Run [F5]"
         };
-        if button(run_label, 16.0, 110.0, 128.0, enabled, false)
+        let rate_width = ((area.w - 430.) / 4. - 10.).clamp(44., 66.);
+        let rate_start = right - 4. * rate_width - 3. * 6.;
+        let pitch = ((rate_start - left - 12.) / 4.).min(146.);
+        let width = pitch - 8.;
+        if button(run_label, left, 20., width, enabled, false)
             || (enabled && is_key_pressed(KeyCode::F5))
         {
             self.playback.toggle();
         }
-        if (button("Step [F6]", 156.0, 110.0, 128.0, enabled, false)
-            || (enabled && is_key_pressed(KeyCode::F6)))
+        if (button(
+            if compact { "Step" } else { "Step [F6]" },
+            left + pitch,
+            20.,
+            width,
+            enabled,
+            false,
+        ) || (enabled && is_key_pressed(KeyCode::F6)))
             && let Err(e) = self.playback.single_step(&mut self.world)
         {
             self.error = Some(e.to_string());
         }
-        let restart =
-            button("Restart [F8]", 16.0, 154.0, 128.0, true, false) || is_key_pressed(KeyCode::F8);
-        if button("Stop [F7]", 156.0, 154.0, 128.0, true, false) || is_key_pressed(KeyCode::F7) {
+        if button(
+            if compact { "Stop" } else { "Stop [F7]" },
+            left + pitch * 2.,
+            20.,
+            width,
+            true,
+            false,
+        ) || is_key_pressed(KeyCode::F7)
+        {
             self.playback.stop();
         }
-        for (i, rate) in [0.5, 1.0, 2.0, 4.0].into_iter().enumerate() {
+        let restart = button(
+            if compact { "Restart" } else { "Restart [F8]" },
+            left + pitch * 3.,
+            20.,
+            width,
+            true,
+            false,
+        ) || is_key_pressed(KeyCode::F8);
+        for (i, rate) in [0.5, 1., 2., 4.].into_iter().enumerate() {
             if button(
-                &format!("{rate}x"),
-                16.0 + i as f32 * 70.0,
-                200.0,
-                58.0,
+                &format!("{rate}×"),
+                rate_start + i as f32 * (rate_width + 6.),
+                20.,
+                rate_width,
                 true,
                 self.playback.speed() == rate,
             ) && let Err(e) = self.playback.set_speed(rate)
@@ -137,13 +186,25 @@ impl App {
 }
 impl App {
     pub(super) fn draw_commands(&mut self, ctx: FrameContext, restart: bool) {
+        if !self.world.groups().is_empty() || self.tool == Tool::Route {
+            self.command_panel(ctx);
+        }
+        if restart {
+            self.restart_scene(ctx.area);
+        }
+    }
+
+    fn command_panel(&mut self, ctx: FrameContext) {
         let FrameContext { can_command, .. } = ctx;
         let can_swarm = can_command && self.selected_group.is_some();
         let command = self
             .selected_group
             .and_then(|id| self.world.group(id))
             .map(|g| g.command());
-        label("LIVE SWARM CONTROL", 16.0, 562.0, 17.0, MUTED);
+        let y = (screen_height() - 150.).min(676.);
+        let gap = 44.;
+        draw_line(20., y - 34., 320., y - 34., 1., LINE);
+        label("LIVE SWARM CONTROL", 20., y - 11., 14., MUTED);
         for (i, (name, choice)) in [
             ("Fly [V]", Tool::Fly),
             ("Gather [G]", Tool::Gather),
@@ -156,9 +217,9 @@ impl App {
         {
             if button(
                 name,
-                16.0 + (i % 3) as f32 * 94.0,
-                576.0 + (i / 3) as f32 * 44.0,
-                80.0,
+                20.0 + (i % 3) as f32 * 103.0,
+                y + (i / 3) as f32 * gap,
+                94.0,
                 choice == Tool::Inspect || can_swarm,
                 self.tool == choice,
             ) {
@@ -167,9 +228,9 @@ impl App {
         }
         if button(
             "Hover",
-            204.0,
-            620.0,
-            80.0,
+            226.0,
+            y + gap,
+            94.0,
             can_swarm,
             command == Some(Command::Hold),
         ) {
@@ -182,7 +243,7 @@ impl App {
                 Err(e) => self.notice = Some(e.to_string()),
             }
         }
-        label(
+        fitted(
             if self.tool == Tool::Route {
                 "Route width (m)"
             } else if self.tool == Tool::Spread {
@@ -190,13 +251,14 @@ impl App {
             } else {
                 "Target radius (m)"
             },
-            16.0,
-            683.0,
-            17.0,
+            20.0,
+            y + 2. * gap + 16.,
+            15.,
+            144.,
             MUTED,
         );
-        widgets::Editbox::new(200, vec2(128.0, 26.0))
-            .position(vec2(16.0, 691.0))
+        widgets::Editbox::new(200, vec2(144.0, 26.0))
+            .position(vec2(20.0, y + 2. * gap + 22.))
             .multiline(false)
             .ui(
                 &mut root_ui(),
@@ -210,9 +272,9 @@ impl App {
             );
         if button(
             "Free Boids",
-            156.0,
-            685.0,
-            128.0,
+            176.0,
+            y + 2. * gap + 13.,
+            144.0,
             can_swarm,
             command == Some(Command::Flock),
         ) {
@@ -225,38 +287,36 @@ impl App {
                 Err(e) => self.notice = Some(e.to_string()),
             }
         }
-        if restart {
-            match self.world.restarted() {
-                Ok(new_world) => {
-                    self.world = new_world;
-                    self.markers = vec![
-                        Marker {
-                            position: [0.0; 2],
-                            direction: vec2(0.0, -1.0)
-                        };
-                        self.world.agents().len()
-                    ];
-                    self.playback.reset();
-                    self.selected = None;
-                    self.error = None;
-                    self.camera = [0.0; 2];
-                    self.zoom = 80.0;
-                    self.zoom_steps = 0.0;
-                    self.gesture = None;
-                    self.finish_tool();
-                    self.flight_guide = None;
-                    self.notice = None;
-                    self.pending_object = None;
-                    self.selected_object = None;
-                    self.draft_route.clear();
+    }
+
+    fn restart_scene(&mut self, area: Rect) {
+        match self.world.restarted() {
+            Ok(new_world) => {
+                self.world = new_world;
+                self.markers = vec![
+                    Marker {
+                        position: [0.0; 2],
+                        direction: vec2(0.0, -1.0)
+                    };
+                    self.world.agents().len()
+                ];
+                self.playback.reset();
+                self.select_group(self.selected_group);
+                self.error = None;
+                self.fit_scene(area);
+                self.gesture = None;
+                self.finish_tool();
+                self.flight_guide = None;
+                self.notice = None;
+                self.pending_object = None;
+                self.selected_object = None;
+                self.draft_route.clear();
+            }
+            Err(message) => {
+                if self.playback.state() == PlaybackState::Running {
+                    self.playback.toggle();
                 }
-                Err(message) => {
-                    if self.playback.state() == PlaybackState::Running {
-                        self.playback.toggle();
-                    }
-                    self.notice =
-                        Some(format!("Restart rejected: {message}. Previous scene kept."));
-                }
+                self.notice = Some(format!("Restart rejected: {message}. Previous scene kept."));
             }
         }
     }

@@ -9,6 +9,137 @@ use macroquad::prelude::*;
 use rust_playground::simulation::Route;
 
 #[test]
+fn coursework_maps_match_seed_42_results_and_fit_the_smallest_view() {
+    use rust_playground::{playback::PlaybackState, simulation::AgentState};
+    let mut app = empty_app();
+    let area = Rect::new(
+        super::PANEL,
+        super::HEADER,
+        1000. - super::PANEL,
+        688. - super::HEADER - super::FOOTER,
+    );
+    let mut initial = None;
+    for (map, weight, avoid, arrived, inside) in [
+        (0, 5, true, 20, 5),
+        (0, 15, true, 20, 20),
+        (1, 15, true, 20, 20),
+        (2, 15, true, 20, 19),
+        (3, 15, true, 20, 20),
+        (1, 15, false, 0, 0),
+        (2, 15, false, 0, 0),
+        (3, 15, false, 12, 12),
+    ] {
+        app.demo_weight = weight;
+        app.demo_avoid = avoid;
+        app.open_gather(map, area).unwrap();
+        assert_eq!(app.playback.state(), PlaybackState::Paused);
+        assert_eq!(app.selected_group, Some(0));
+        assert_eq!(app.world.group(0).unwrap().spawn().seed, 42);
+        let positions: Vec<_> = app
+            .world
+            .agents()
+            .iter()
+            .map(|a| (a.position(), a.velocity()))
+            .collect();
+        assert_eq!(&positions, initial.get_or_insert_with(|| positions.clone()));
+        for p in positions
+            .iter()
+            .map(|(p, _)| *p)
+            .chain([[13.5, 0.], [12., 1.5], [12., -1.5]])
+            .chain(app.world.obstacles().iter().flat_map(|o| o.vertices()))
+        {
+            assert!(area.contains(screen_point(p, app.camera, app.zoom, area)));
+        }
+        let steps = if map == 0 { 2000 } else { 600 };
+        assert_eq!(app.experiment_horizon, None);
+        for _ in 0..steps {
+            app.world.step().unwrap();
+        }
+        assert_eq!(
+            app.world
+                .agents()
+                .iter()
+                .filter(|a| a.state() == AgentState::Arrived)
+                .count(),
+            arrived
+        );
+        assert!(
+            app.group_counts().contains(&format!("У крузі {inside}/20")),
+            "{}",
+            app.group_counts()
+        );
+        super::locale::toggle();
+        let info = app.group_counts();
+        assert!(
+            info.contains(&format!("Arrived {arrived}/20    Inside {inside}/20")),
+            "{info}"
+        );
+        super::locale::toggle();
+        assert_eq!(app.world.steps(), steps);
+    }
+}
+
+#[test]
+fn built_in_examples_run_past_the_coursework_checkpoints() {
+    use rust_playground::playback::PlaybackState;
+    let area = Rect::new(super::PANEL, super::HEADER, 660., 486.);
+    let mut app = empty_app();
+    for (scene, steps) in [(0, 2000), (3, 600), (4, 600)] {
+        if scene == 4 {
+            app.open_free_demo(
+                include_str!("../../../analysis/experiments/paired-a.boids"),
+                area,
+            )
+            .unwrap();
+        } else {
+            app.open_gather(scene, area).unwrap();
+        }
+        app.playback.toggle();
+        for _ in 0..=steps {
+            app.advance_playback(0.1);
+        }
+        assert_eq!(app.world.steps(), steps + 1);
+        assert_eq!(app.playback.state(), PlaybackState::Running);
+        app.playback.toggle();
+    }
+}
+
+#[test]
+fn new_scene_leaves_an_empty_editor_after_a_coursework_example() {
+    let mut app = empty_app();
+    assert!(app.scene_empty());
+    assert_eq!(app.settings_tab, 0);
+    app.open_gather(2, Rect::new(super::PANEL, super::HEADER, 660., 486.))
+        .unwrap();
+    assert_eq!(app.settings_tab, 5);
+    assert!(!app.scene_empty());
+    app.new_scene();
+    assert!(app.scene_empty());
+    assert_eq!(app.settings_tab, 0);
+    assert!(app.demo_map.is_none());
+    assert!(app.experiment_horizon.is_none());
+    assert!(app.tool == Tool::Inspect);
+}
+
+#[test]
+fn running_demo_cannot_be_replaced_and_restart_keeps_gather() {
+    let mut app = empty_app();
+    let area = Rect::new(300., 74., 970., 626.);
+    app.open_gather(1, area).unwrap();
+    app.playback.toggle();
+    assert!(app.open_gather(0, area).is_err());
+    assert_eq!(app.world.obstacles().len(), 1);
+    app.world.step().unwrap();
+    let restarted = app.world.restarted().unwrap();
+    assert_eq!(restarted.steps(), 0);
+    assert_eq!(restarted.obstacles(), app.world.obstacles());
+    assert_eq!(
+        restarted.group(0).unwrap().command(),
+        app.world.group(0).unwrap().command()
+    );
+}
+
+#[test]
 fn experiment_open_preserves_current_world_on_error_and_uses_the_recipe_horizon() {
     use rust_playground::simulation::Experiment;
     let mut recipe =
@@ -30,13 +161,17 @@ fn experiment_open_preserves_current_world_on_error_and_uses_the_recipe_horizon(
     assert_eq!(app.experiment_horizon, Some(recipe.steps));
     assert_eq!(app.camera, recipe.spawn.center);
     assert_eq!(app.recipe_name.as_deref(), Some(recipe.name.as_str()));
+    app.experiment_horizon = Some(2);
     app.playback.toggle();
-    app.playback.frame_until(1.0, &mut app.world, 2).unwrap();
+    app.advance_playback(1.0);
     assert_eq!(app.world.steps(), 2);
     assert_eq!(
         app.playback.state(),
         rust_playground::playback::PlaybackState::Paused
     );
+    app.playback.toggle();
+    app.advance_playback(0.1);
+    assert_eq!(app.world.steps(), 3);
 }
 
 #[test]

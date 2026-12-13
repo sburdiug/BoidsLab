@@ -1,6 +1,40 @@
 use std::process::Command;
 
 #[test]
+fn core_log_levels_keep_the_same_simulation_output() {
+    let args = [
+        "--steps", "100", "--square", "0", "0", "1", "--group", "-3", "0", "1", "0.01", "42",
+        "boids", "--gather", "3", "0", "0.5",
+    ];
+    let run = |level| {
+        let output = Command::new(env!("CARGO_BIN_EXE_simulation"))
+            .args(args)
+            .env("BOIDSLAB_LOG", level)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        (output.stdout, String::from_utf8(output.stderr).unwrap())
+    };
+    let (baseline, silent) = run("off");
+    assert!(silent.is_empty());
+    assert!(
+        std::str::from_utf8(&baseline)
+            .unwrap()
+            .contains("\"arrived\":1")
+    );
+    for level in ["events", "debug", "trace"] {
+        let (output, log) = run(level);
+        assert_eq!(output, baseline);
+        assert!(log.contains("GroupAdded") && log.contains("StateChanged"));
+        assert_eq!(log.contains("obstacle_detour"), level != "events");
+        assert_eq!(log.contains("step_commit step=100"), level != "events");
+        assert_eq!(log.contains("obstacle_query"), level == "trace");
+        assert_eq!(log.contains("agent_commit"), level == "trace");
+        assert_eq!(log.contains("observation from_step=99 "), level == "trace");
+    }
+}
+
+#[test]
 fn default_radius_and_explicit_historical_radius_are_preserved() {
     for (args, expected) in [
         (vec!["--steps", "0"], "\"body_radius\":0.1"),
@@ -61,6 +95,7 @@ fn trace_interval_keeps_initial_final_and_intermediate_events() {
 #[test]
 fn headless_run_reports_the_completed_horizon() {
     let output = Command::new(env!("CARGO_BIN_EXE_simulation"))
+        .env_remove("BOIDSLAB_LOG")
         .args([
             "--agents",
             "1",

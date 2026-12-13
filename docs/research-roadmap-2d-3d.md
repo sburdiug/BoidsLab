@@ -108,6 +108,42 @@ Throughput is the number of distinct living agent UIDs crossing an exit line in 
 
 ## 5. Dedicated 3D layer
 
+### Experimental viewer milestone · 2026-12-12
+
+The requested first release includes imported terrain. Keep the 2D engine, UI state,
+experiment files and CLI intact. Switch next to the language button, pause on switching,
+and keep both scenes in memory. Use the existing Config, units and group policies.
+Z is absolute altitude in metres. Allow climbing and descending at the same speed
+budget as horizontal flight. Use a hard floor and adjustable ceiling, with local
+avoidance before physical contact. Blender interchange uses triangle surfaces in OBJ
+with explicit axis and scale. The bundled plain and blocks must use the same path.
+
+Implementation and acceptance order
+
+1. Load geometry, validate inputs and check swept sphere contacts on slopes, boxes,
+   boundaries and moving pairs, including tunnelling and separated altitudes.
+2. Verify deterministic seeded groups, planar Boids parity, vertical rules, guided
+   motion, route ascent/descent, settling, wind, noise and obstacle detours headlessly.
+3. Connect the bilingual viewer, orbit/pan/zoom, altitude placement, group controls,
+   import with safe failure, picking, playback and restart. Exercise the running viewer.
+4. Run a versioned XYZ trace through a separate projection and metrics report,
+   then run the existing 2D regressions, formatting and lint checks. Keep comparative
+   research studies and general-purpose scene authoring outside this milestone.
+
+### Enclosed targets and frame time · 2026-12-12
+
+1. Accept a Gather center or final route point inside a solid within the altitude
+   bounds. Keep spawn positions and intermediate waypoints in free space. Show
+   the hidden marker, settled count and physical contacts separately.
+2. Distribute agents over accessible exterior positions, allow braking within
+   view, and retain swept contacts when braking is too late or disabled. Check
+   the plain, a separate OBJ cube, a route, reassignment and deterministic restart.
+3. Reduce work for large scenes in the renderer and in candidate pair selection.
+   Compare complete traces for ordinary flight and collisions, measure in release
+   mode and keep all physical steps and the original contact rules.
+
+See the [3D viewer guide](flight3d.uk.md) for controls and examples.
+
 ### 5.1 Why add 3D?
 
 The research question changes when agents can separate vertically: can they avoid head-on traffic or obstacles more safely, does the swarm split into altitude layers, and when does additional freedom increase dispersion? A 3D view of unchanged planar physics does not answer these questions.
@@ -189,7 +225,9 @@ No implementation or new experimental result is asserted by this roadmap. Parame
 
 Перша версія: XYZ-координати, Z угору, сферичні агенти, прості коробки-перешкоди, сферична ціль і маршрут-труба. Правила Boids і напрямлені політики груп зберігаються, але відстані, огляд, уникнення й контакти стають тривимірними. Реалістичну динаміку коптерів, гравітацію та витрату батареї не додаємо неявно.
 
-Потрібні чіткі межі висоти й правила контакту із землею: інакше агент зможе нескінченно підніматися над будь-якою стіною. CLI має працювати без графічного вікна. Формат даних і пресетів отримує ознаку розмірності; 2D-дані не перетворюються на 3D мовчки.
+Спершу варто перевірити рух над горизонтальною площиною. Для сфери радіуса `r` із центром на висоті `z` зазор до площини дорівнює `z − r − z_землі`. У першому досліді висоту центра фіксуємо, а потім окремо перевіряємо рух зі зміною висоти, мінімальний зазор, верхню межу й момент дотику протягом кроку. Для похилого рельєфу вертикальний зазор і найкоротша відстань до поверхні можуть відрізнятися.
+
+CLI має працювати без графічного вікна. Формат даних і пресетів отримує ознаку розмірності. 2D-дані не перетворюються на 3D мовчки.
 
 Початкові перевірки: один агент, вільний рій, обліт коробки збоку/зверху, зустріч груп на одній і різних висотах, тунель, маршрут із підйомом. Лише після цього — проста гора, потім карта висот. Для ландшафту треба визначити масштаб, висоти, початок координат і реальну геометрію контакту.
 

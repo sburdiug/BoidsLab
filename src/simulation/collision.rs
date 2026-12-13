@@ -2,6 +2,8 @@ use super::{
     Agent, AgentState, Command, Config, Simulation, SimulationError, math::*, spatial::SpatialIndex,
 };
 
+pub(crate) const SETTLE_SECONDS: f64 = 0.3;
+
 #[derive(Clone, Copy)]
 enum Event {
     Contact(usize, usize),
@@ -73,7 +75,7 @@ fn resolve_pairs(
             let command = group.command();
             if agent.state == AgentState::Moving
                 && norm(agent.drift) <= config.speed
-                && agent.settled_time >= 0.3
+                && agent.settled_time >= SETTLE_SECONDS
                 && norm(agent.velocity()) <= 0.001 * config.speed
                 && match command {
                     Command::Gather { center, radius } => {
@@ -224,13 +226,23 @@ pub(super) fn contact_time(
     let c = dot(position, position) - radius * radius;
     let a = dot(velocity, velocity);
     let b = dot(position, velocity);
+    contact_root(a, b, c, velocity != [0.0; 2], horizon)
+}
+
+pub(crate) fn contact_root(
+    a: f64,
+    b: f64,
+    c: f64,
+    moving: bool,
+    horizon: f64,
+) -> Result<Option<f64>, SimulationError> {
     if ![a, b, c].iter().all(|v| v.is_finite()) {
         return Err(SimulationError::NumericOverflow);
     }
     if c <= 0.0 {
         return Ok(Some(0.0));
     }
-    if a == 0.0 && velocity != [0.0; 2] {
+    if a == 0.0 && moving {
         return Err(SimulationError::NumericOverflow);
     }
     if a == 0.0 || b >= 0.0 {

@@ -1,5 +1,34 @@
-/target
-/work
-/.claude
-/.agents
-/.idea
+# Rust builds and local simulation output
+/target/
+/work/
+/output/
+/report3d/
+/cube-report/
+/*.jsonl
+*.log
+*.log.*
+*.rs.bk
+
+# Blender backups. The OBJ examples are source geometry.
+*.blend[0-9]*
+*.blend@
+!/assets/*.obj
+
+# Local tools and editors
+/.claude/
+/.agents/
+/.codex/
+/.idea/
+/.vscode/
+/.venv/
+.DS_Store
+Thumbs.db
+
+# Local secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx

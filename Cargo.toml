@@ -7,14 +7,23 @@ default-run = "simulation"
 [dependencies]
 macroquad = { version = "0.4.16", default-features = false, optional = true }
 rand = "0.10.3"
+glam = { version = "0.27", optional = true }
+parry3d-f64 = { version = "0.25", optional = true, default-features = false, features = ["required-features", "std", "alloc"] }
+tobj = { version = "4", optional = true, default-features = false, features = ["use_f64"] }
 
 [features]
-viewer = ["dep:macroquad"]
+viewer = ["dep:macroquad", "flight3d"]
+flight3d = ["dep:glam", "dep:parry3d-f64", "dep:tobj"]
 
 [[bin]]
 name = "viewer"
 path = "src/bin/viewer.rs"
 required-features = ["viewer"]
+
+[[bin]]
+name = "simulation3d"
+path = "src/bin/simulation3d.rs"
+required-features = ["flight3d"]
 
 [profile.dev]
 opt-level = 2

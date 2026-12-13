@@ -2,14 +2,19 @@ use super::{
     ARRIVED, App, BG, DEAD, FrameContext, MUTED, Marker, SELECTED, TEXT, Tool,
     camera::{screen_point, world_point},
     glyphs::{arrow, draw_agent},
+    locale::tr,
     objects::object_outline,
-    theme::label,
+    theme::{label, text_width},
 };
 use macroquad::prelude::*;
 use rust_playground::simulation::{AgentState, Command, Rectangle, Simulation};
 
 pub(super) fn grid(camera: [f64; 2], zoom: f64, area: Rect) {
-    let spacing = 10_f64.powf((70.0 / zoom).log10().ceil());
+    let base = 10_f64.powf((64.0 / zoom).log10().floor());
+    let spacing = [base, 2. * base, 5. * base]
+        .into_iter()
+        .find(|s| s * zoom >= 64.)
+        .unwrap_or(10. * base);
     let lo = world_point(vec2(area.x, area.y + area.h), camera, zoom, area);
     let hi = world_point(vec2(area.x + area.w, area.y), camera, zoom, area);
     let color = Color::from_rgba(28, 41, 57, 255);
@@ -40,7 +45,7 @@ pub(super) fn grid(camera: [f64; 2], zoom: f64, area: Rect) {
     );
     label("(0, 0) m", origin.x + 7.0, origin.y - 7.0, 16.0, MUTED);
     label(
-        &format!("Grid: {spacing} m"),
+        &format!("{}: {spacing} {}", tr("Grid"), tr("m")),
         area.x + 12.0,
         area.y + 22.0,
         16.0,
@@ -83,30 +88,31 @@ pub(super) fn scene(
             zoom,
             area,
             Color::from_rgba(190, 130, 230, 255),
-            &format!("Noise {:.3}", zone.position_stddev()),
+            &format!("{} {:.3}", tr("Noise"), zone.position_stddev()),
         );
     }
-    for &obstacle in world.obstacles() {
-        draw_region(
-            obstacle,
-            camera,
-            zoom,
-            area,
-            Color::from_rgba(240, 170, 90, 255),
-            "Obstacle",
-        );
-    }
+    draw_walls(
+        world.obstacles(),
+        camera,
+        zoom,
+        area,
+        Color::from_rgba(240, 170, 90, 255),
+        "Obstacle",
+    );
     for group in world.groups() {
         if let Command::Gather { center, radius } = group.command() {
             let p = screen_point(center, camera, zoom, area);
             let [r, g, b, a] = group.color();
             let tint = Color::from_rgba(r, g, b, a);
-            draw_circle_lines(p.x, p.y, (radius * zoom) as f32, 1.0, tint);
+            let r = (radius * zoom) as f32;
+            draw_circle(p.x, p.y, r, Color { a: 0.045, ..tint });
+            draw_circle_lines(p.x, p.y, r, 1.5, tint);
+            let target = format!("{} {}", tr("Group area"), group.id());
             label(
-                &format!("Group {} area", group.id()),
-                p.x + 8.0,
-                p.y + 20.0,
-                16.0,
+                &target,
+                p.x - text_width(&target, 15.) / 2.,
+                p.y - r - 12.,
+                15.,
                 tint,
             );
         }
@@ -163,6 +169,44 @@ pub(super) fn scene(
     }
 }
 
+// Draw all outlines first. The opaque interiors cover the seams where pieces meet.
+pub(super) fn draw_walls(
+    shapes: &[Rectangle],
+    camera: [f64; 2],
+    zoom: f64,
+    area: Rect,
+    color: Color,
+    text: &str,
+) {
+    let corners = shapes.iter().map(|shape| {
+        shape
+            .vertices()
+            .map(|p| screen_point(p, camera, zoom, area))
+    });
+    for points in corners.clone() {
+        for i in 0..4 {
+            let a = points[i];
+            let b = points[(i + 1) % 4];
+            draw_line(a.x, a.y, b.x, b.y, 4., color);
+        }
+    }
+    let fill = Color::new(
+        BG.r * 0.84 + color.r * 0.16,
+        BG.g * 0.84 + color.g * 0.16,
+        BG.b * 0.84 + color.b * 0.16,
+        1.,
+    );
+    for points in corners {
+        draw_triangle(points[0], points[1], points[2], fill);
+        draw_triangle(points[0], points[2], points[3], fill);
+        if !text.is_empty()
+            && let Some(p) = region_label(points, text_width(text, 16.))
+        {
+            label(text, p.x, p.y, 16., color);
+        }
+    }
+}
+
 pub(super) fn draw_region(
     shape: impl Into<Rectangle>,
     camera: [f64; 2],
@@ -183,9 +227,36 @@ pub(super) fn draw_region(
         let b = corners[(i + 1) % 4];
         draw_line(a.x, a.y, b.x, b.y, 2.0, color);
     }
-    let x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
-    let y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
-    label(text, x + 6.0, y + 18.0, 16.0, color);
+    if !text.is_empty()
+        && let Some(p) = region_label(corners, text_width(text, 16.0))
+    {
+        label(text, p.x, p.y, 16.0, color);
+    }
+}
+
+fn region_label(corners: [Vec2; 4], width: f32) -> Option<Vec2> {
+    // A diagonal stroke can have a large bounding box but almost no thickness.
+    let [a, b, c, _] = corners;
+    let fits = |edge: Vec2| {
+        let axis = edge.normalize_or_zero().abs();
+        edge.length() >= axis.x * (width + 12.) + axis.y * 24.
+    };
+    (fits(b - a) && fits(c - b)).then_some((a + c) * 0.5 + vec2(-width * 0.5, 5.))
+}
+
+#[test]
+fn region_label_skips_thin_strokes_and_labels_wider_than_the_shape() {
+    let edge = vec2(100.0, 100.0);
+    let thickness = vec2(-3.0, 3.0);
+    assert!(region_label([Vec2::ZERO, edge, edge + thickness, thickness], 40.0).is_none());
+    let block = [
+        Vec2::ZERO,
+        vec2(84.0, 0.0),
+        vec2(84.0, 30.0),
+        vec2(0.0, 30.0),
+    ];
+    assert!(region_label(block, 73.0).is_none());
+    assert_eq!(region_label(block, 72.0), Some(vec2(6.0, 20.0)));
 }
 
 pub(super) fn route_lines(
@@ -234,6 +305,32 @@ impl App {
             ..
         } = ctx;
         grid(self.camera, self.zoom, area);
+        if let Some(name) = self.demo_map
+            && let Some(group) = self.world.group(0)
+            && matches!(group.command(), Command::Gather { .. })
+        {
+            let config = group.config();
+            let mode = if config.obstacle_weight > 0. {
+                "With avoidance"
+            } else {
+                "Without avoidance"
+            };
+            let description = format!(
+                "{}   ·   {} {}   ·   {}",
+                tr(name),
+                tr("Weight"),
+                config.command_weight,
+                tr(mode)
+            );
+            super::theme::fitted(
+                &description,
+                area.x + 12.,
+                area.y + 47.,
+                15.,
+                area.w - 300.,
+                TEXT,
+            );
+        }
         for (id, route) in self.world.paths().iter().enumerate() {
             route_lines(
                 route.points(),

@@ -1,0 +1,22 @@
+# Z up, metres. 2 x 2 x 2 m solid on a flat ground plane.
+o Ground
+v -10 -6 0
+v 10 -6 0
+v 10 6 0
+v -10 6 0
+f 1 2 3 4
+o Cube
+v -1 -1 0
+v 1 -1 0
+v 1 1 0
+v -1 1 0
+v -1 -1 2
+v 1 -1 2
+v 1 1 2
+v -1 1 2
+f 5 8 7 6
+f 9 10 11 12
+f 5 6 10 9
+f 6 7 11 10
+f 7 8 12 11
+f 8 5 9 12

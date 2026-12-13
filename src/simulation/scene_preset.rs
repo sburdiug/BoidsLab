@@ -138,19 +138,21 @@ impl ScenePreset {
 
     /// Replace the environment and saved paths atomically, preserving groups and their active commands.
     pub fn apply(&self, world: &mut Simulation) -> Result<(), String> {
-        let mut next = world.clone();
-        next.obstacles.clear();
         for &shape in &self.obstacles {
-            next.add_obstacle(shape).map_err(|e| e.to_string())?;
+            world.validate_obstacle(shape).map_err(|e| e.to_string())?;
         }
-        next.wind_zones = self.wind.clone();
-        next.noise_zones = self.noise.clone();
-        next.paths = self.paths.clone();
-        next.record_scene();
-        next.record(EventKind::PathsReplaced {
+        world.obstacles.clear();
+        for &shape in &self.obstacles {
+            world.obstacles.push(shape);
+            world.record_scene();
+        }
+        world.wind_zones = self.wind.clone();
+        world.noise_zones = self.noise.clone();
+        world.paths = self.paths.clone();
+        world.record_scene();
+        world.record(EventKind::PathsReplaced {
             paths: self.paths.clone(),
         });
-        *world = next;
         Ok(())
     }
 }

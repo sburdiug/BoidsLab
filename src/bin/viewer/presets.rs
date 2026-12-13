@@ -1,6 +1,7 @@
 use super::{
-    App, MUTED, TEXT,
-    theme::{button, label},
+    App, MINT, MUTED, TEXT,
+    locale::tr,
+    theme::{LINE, button, label, wrapped},
 };
 use macroquad::{
     prelude::*,
@@ -8,14 +9,123 @@ use macroquad::{
 };
 use rust_playground::{
     playback::PlaybackState,
-    simulation::{Experiment, ScenePreset},
+    simulation::{Command, Config, Experiment, ScenePreset, Simulation, SpawnConfig},
 };
 use std::path::Path;
 
 const DEMO_A: &str = include_str!("../../../analysis/experiments/paired-a.boids");
 const DEMO_B: &str = include_str!("../../../analysis/experiments/paired-b.boids");
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PresetTab {
+    Environment,
+    Experiment,
+}
+
+const MAPS: [(&str, &str); 4] = [
+    (
+        "Open field",
+        include_str!("../../../analysis/experiments/obstacles/open.swarm"),
+    ),
+    (
+        "Rotated block",
+        include_str!("../../../analysis/experiments/obstacles/rotated-block.swarm"),
+    ),
+    (
+        "Staggered blocks",
+        include_str!("../../../analysis/experiments/obstacles/staggered-blocks.swarm"),
+    ),
+    (
+        "Narrow gate",
+        include_str!("../../../analysis/experiments/obstacles/narrow-gate.swarm"),
+    ),
+];
+
 impl App {
+    pub(super) fn scene_empty(&self) -> bool {
+        self.world.groups().is_empty()
+            && self.world.paths().is_empty()
+            && self.world.obstacles().is_empty()
+            && self.world.noise_zones().is_empty()
+            && self.world.wind_zones().is_empty()
+            && self.pending_object.is_none()
+            && self.draft_route.is_empty()
+            && self.wall_points.is_empty()
+    }
+
+    // A second click on the same button confirms. Leaving the button cancels it.
+    pub(super) fn replace_button(&mut self, name: &str, x: f32, y: f32, width: f32) -> bool {
+        let rect = Rect::new(x, y, width, 36.);
+        let armed = self.confirm_replace == Some(rect);
+        let prompt = if name == "New scene" {
+            "Clear scene?"
+        } else {
+            "Replace scene?"
+        };
+        if !button(
+            if armed { prompt } else { name },
+            x,
+            y,
+            width,
+            self.playback.state() != PlaybackState::Running,
+            armed,
+        ) {
+            return false;
+        }
+        if armed || self.scene_empty() {
+            self.confirm_replace = None;
+            true
+        } else {
+            self.confirm_replace = Some(rect);
+            false
+        }
+    }
+
+    pub(super) fn open_gather(&mut self, map: usize, area: Rect) -> Result<(), String> {
+        if self.playback.state() == PlaybackState::Running {
+            return Err("Pause before opening an experiment".into());
+        }
+        let (name, source) = MAPS[map];
+        let config = Config {
+            command_weight: self.demo_weight.into(),
+            obstacle_weight: if self.demo_avoid { 1. } else { 0. },
+            ..Config::default()
+        };
+        let mut world = Simulation::empty(config).map_err(|e| e.to_string())?;
+        ScenePreset::parse(source)?.apply(&mut world)?;
+        let spawn = SpawnConfig {
+            count: 20,
+            center: [-4., 0.],
+            radius: 1.,
+            seed: 42,
+        };
+        let goal = Command::Gather {
+            center: [12., 0.],
+            radius: 1.5,
+        };
+        world
+            .add_group(config, spawn, goal)
+            .map_err(|e| e.to_string())?;
+        let mut next = Self::from_world(super::Settings::default(), world, self.previous_mouse);
+        next.select_group(Some(0));
+        next.settings_tab = 5;
+        next.demo_avoid = self.demo_avoid;
+        next.demo_weight = self.demo_weight;
+        next.preset_path.clone_from(&self.preset_path);
+        next.recipe_path.clone_from(&self.recipe_path);
+        next.target_radius = "1.5".into();
+        next.demo_map = Some(name);
+        next.fit_scene(area);
+        *self = next;
+        Ok(())
+    }
+
+    fn load_map(&mut self, map: usize, area: Rect) {
+        if let Err(e) = self.open_gather(map, area) {
+            self.notice = Some(e);
+        }
+    }
+
     pub(super) fn save_preset(&mut self) {
         self.preset_status =
             match ScenePreset::capture(&self.world).save_new(self.preset_path.trim()) {
@@ -33,6 +143,7 @@ impl App {
             .and_then(|preset| preset.apply(&mut self.world));
         self.preset_status = match result {
             Ok(()) => {
+                self.demo_map = None;
                 self.selected_path = None;
                 self.selected_object = None;
                 self.finish_tool();
@@ -50,7 +161,7 @@ impl App {
         let mut next = Self::from_world(super::Settings::default(), world, self.previous_mouse);
         next.select_group(Some(0));
         next.settings_tab = 4;
-        next.recipe_tab = true;
+        next.preset_tab = PresetTab::Experiment;
         next.recipe_path.clone_from(&self.recipe_path);
         next.preset_path.clone_from(&self.preset_path);
         next.recipe_steps = experiment.steps.to_string();
@@ -62,18 +173,144 @@ impl App {
         Ok(())
     }
 
-    fn draw_recipes(&mut self, paused: bool) {
-        label("Experiment file", 16.0, 333.0, 16.0, MUTED);
-        widgets::Editbox::new(401, vec2(268.0, 24.0))
-            .position(vec2(16.0, 338.0))
+    pub(super) fn open_free_demo(&mut self, text: &str, area: Rect) -> Result<(), String> {
+        self.open_experiment(Experiment::parse(text)?)?;
+        self.experiment_horizon = None;
+        self.settings_tab = 5;
+        self.fit_scene(area);
+        Ok(())
+    }
+
+    pub(super) fn draw_examples(&mut self, area: Rect) {
+        let paused = self.playback.state() != PlaybackState::Running;
+        label(
+            &format!(
+                "{}   ·   20 {}   ·   {} 42",
+                tr("Gather"),
+                tr("agents"),
+                tr("Seed")
+            ),
+            20.,
+            196.,
+            16.,
+            TEXT,
+        );
+        label("Goal weight", 20., 232., 15., MUTED);
+        for (i, w) in [5, 15].into_iter().enumerate() {
+            if button(
+                &w.to_string(),
+                176. + 76. * i as f32,
+                208.,
+                68.,
+                paused,
+                self.demo_weight == w,
+            ) {
+                self.demo_weight = w;
+            }
+        }
+        for (i, name) in ["Avoidance on", "Avoidance off"].into_iter().enumerate() {
+            if button(
+                name,
+                20. + 156. * i as f32,
+                252.,
+                144.,
+                paused,
+                self.demo_avoid == (i == 0),
+            ) {
+                self.demo_avoid = i == 0;
+            }
+        }
+        for (i, (name, _)) in MAPS.iter().copied().enumerate() {
+            if self.replace_button(
+                name,
+                20. + 156. * (i % 2) as f32,
+                300. + 44. * (i / 2) as f32,
+                144.,
+            ) {
+                self.load_map(i, area);
+            }
+        }
+        label(
+            if paused {
+                "Select a map to apply"
+            } else {
+                "Pause before loading a preset."
+            },
+            20.,
+            402.,
+            15.,
+            MUTED,
+        );
+        draw_line(20., 415., 320., 415., 1., LINE);
+        label(
+            &format!("{}   ·   {} 619", tr("Free Boids"), tr("Seed")),
+            20.,
+            437.,
+            16.,
+            TEXT,
+        );
+        for (i, (name, text)) in [("A  ·  0.10", DEMO_A), ("B  ·  0.15", DEMO_B)]
+            .into_iter()
+            .enumerate()
+        {
+            if self.replace_button(
+                &format!("{name} {}", tr("m/s")),
+                20. + 156. * i as f32,
+                448.,
+                144.,
+            ) && let Err(e) = self.open_free_demo(text, area)
+            {
+                self.notice = Some(e);
+            }
+        }
+    }
+
+    pub(super) fn draw_presets(&mut self, area: Rect) {
+        let paused = self.playback.state() != PlaybackState::Running;
+        for (i, (name, tab)) in [
+            ("Environment", PresetTab::Environment),
+            ("Experiment", PresetTab::Experiment),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if button(
+                name,
+                20. + i as f32 * 156.,
+                184.,
+                144.,
+                true,
+                self.preset_tab == tab,
+            ) {
+                self.preset_tab = tab;
+                self.preset_status.clear();
+            }
+        }
+        match self.preset_tab {
+            PresetTab::Experiment => self.draw_recipes(paused, area),
+            PresetTab::Environment => self.draw_environment_preset(paused),
+        }
+        for (i, line) in wrapped(&self.preset_status, 300., 15.)
+            .lines()
+            .take(4)
+            .enumerate()
+        {
+            label(line, 20., 414. + i as f32 * 20., 15., MINT);
+        }
+    }
+
+    fn draw_recipes(&mut self, paused: bool, area: Rect) {
+        label("Experiment file", 20., 249., 15., MUTED);
+        widgets::Editbox::new(401, vec2(300., 28.))
+            .position(vec2(20., 257.))
             .multiline(false)
             .ui(&mut root_ui(), &mut self.recipe_path);
-        label("Steps to save", 16.0, 387.0, 16.0, MUTED);
-        widgets::Editbox::new(402, vec2(128.0, 24.0))
-            .position(vec2(156.0, 367.0))
+        label("Steps to save", 20., 318., 15., MUTED);
+        widgets::Editbox::new(402, vec2(144., 28.))
+            .position(vec2(176., 298.))
             .multiline(false)
             .ui(&mut root_ui(), &mut self.recipe_steps);
-        if button("Save recipe", 16.0, 399.0, 128.0, paused, false) {
+        if button("Save recipe", 20., 342., 144., paused, false) {
             let path = Path::new(self.recipe_path.trim());
             let name = self
                 .recipe_name
@@ -92,69 +329,30 @@ impl App {
                 |()| "Saved start recipe".into(),
             );
         }
-        if button("Open recipe", 156.0, 399.0, 128.0, paused, false)
-            && let Err(e) = Experiment::load(self.recipe_path.trim())
-                .and_then(|recipe| self.open_experiment(recipe))
-        {
-            self.preset_status = format!("Load failed: {e}");
-        }
-        for (i, (name, text)) in [("Demo A", DEMO_A), ("Demo B", DEMO_B)]
-            .into_iter()
-            .enumerate()
-        {
-            if button(name, 16.0 + i as f32 * 140.0, 442.0, 128.0, paused, false)
-                && let Err(e) =
-                    Experiment::parse(text).and_then(|recipe| self.open_experiment(recipe))
-            {
-                self.preset_status = format!("Load failed: {e}");
-            }
-        }
-    }
 
-    pub(super) fn draw_presets(&mut self) {
-        let paused = self.playback.state() != PlaybackState::Running;
-        for (i, name) in ["Environment", "Experiment"].into_iter().enumerate() {
-            if button(
-                name,
-                16.0 + i as f32 * 140.0,
-                282.0,
-                128.0,
-                true,
-                self.recipe_tab == (i == 1),
-            ) {
-                self.recipe_tab = i == 1;
-                self.preset_status.clear();
+        if self.replace_button("Open recipe", 176., 342., 144.) {
+            match Experiment::load(self.recipe_path.trim())
+                .and_then(|recipe| self.open_experiment(recipe))
+            {
+                Ok(()) => self.fit_scene(area),
+                Err(e) => self.preset_status = format!("Load failed: {e}"),
             }
-        }
-        if self.recipe_tab {
-            self.draw_recipes(paused);
-        } else {
-            self.draw_environment_preset(paused);
-        }
-        for (i, line) in self.preset_status.as_bytes().chunks(30).take(3).enumerate() {
-            label(
-                &String::from_utf8_lossy(line),
-                16.0,
-                500.0 + i as f32 * 19.0,
-                15.0,
-                TEXT,
-            );
         }
     }
 
     fn draw_environment_preset(&mut self, paused: bool) {
-        label("Scene preset file", 16.0, 333.0, 16.0, MUTED);
-        widgets::Editbox::new(400, vec2(268.0, 26.0))
-            .position(vec2(16.0, 339.0))
+        label("Scene preset file", 20., 249., 15., MUTED);
+        widgets::Editbox::new(400, vec2(300., 28.))
+            .position(vec2(20., 257.))
             .multiline(false)
             .ui(&mut root_ui(), &mut self.preset_path);
-        if button("Save new", 16.0, 381.0, 128.0, true, false) {
+        if button("Save new", 20., 300., 144., true, false) {
             self.save_preset();
         }
-        if button("Load", 156.0, 381.0, 128.0, paused, false) {
+        if button("Load", 176., 300., 144., paused, false) {
             self.load_preset();
         }
-        label("Environment + saved paths", 16.0, 435.0, 15.0, MUTED);
-        label("Groups and commands stay", 16.0, 457.0, 15.0, MUTED);
+        label("Environment + saved paths", 20., 362., 15., MUTED);
+        label("Groups and commands stay", 20., 384., 15., MUTED);
     }
 }

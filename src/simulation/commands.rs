@@ -51,22 +51,10 @@ impl Simulation {
                         "gathering region must be finite with positive radius",
                     ));
                 }
+                self.validate_group_target(id, center, config.body_radius)?;
                 command
             }
         };
-        if let Command::Gather { center, .. } = command
-            && self.agents[self.groups[id].agents.clone()]
-                .iter()
-                .filter(|a| a.state != AgentState::Terminated)
-                .any(|a| !finite(sub(center, a.position)))
-        {
-            return Err(SimulationError::InvalidInput(
-                "region coordinates exceed the supported numerical range",
-            ));
-        }
-        if let Command::Gather { center, .. } = command {
-            self.validate_group_target(id, center, config.body_radius)?;
-        }
         Ok(command)
     }
     pub fn set_command(&mut self, command: Command) -> Result<(), SimulationError> {

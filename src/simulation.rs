@@ -2,7 +2,7 @@
 
 mod agent;
 mod boids;
-mod collision;
+pub(crate) mod collision;
 mod commands;
 mod config;
 mod dispersion;
@@ -13,6 +13,7 @@ mod experiment;
 mod fields;
 mod geometry;
 mod groups;
+mod logging;
 mod math;
 mod parking;
 mod profiles;
@@ -21,6 +22,7 @@ mod scene_preset;
 mod spatial;
 mod spawn;
 mod step;
+mod walls;
 
 pub use agent::{Agent, AgentState};
 pub use boids::FlockDecision;
@@ -37,12 +39,14 @@ pub use scene_preset::ScenePreset;
 
 #[derive(Debug, Clone)]
 pub struct Simulation {
+    log_id: u64,
     config: Config,
     next_agent_uid: u64,
     next_group_uid: u64,
     agents: Vec<Agent>,
     steps: u64,
     obstacles: Vec<Rectangle>,
+    joined_walls: std::sync::OnceLock<Vec<walls::Wall>>,
     wind_zones: Vec<WindZone>,
     noise_zones: Vec<NoiseZone>,
     groups: Vec<Group>,

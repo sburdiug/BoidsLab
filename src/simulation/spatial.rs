@@ -9,9 +9,11 @@ pub(super) struct SpatialIndex {
 }
 
 impl SpatialIndex {
-    pub(super) fn new(agents: &[Agent], width: f64) -> Self {
+    pub(super) fn new(agents: &[Agent], reach: f64) -> Self {
+        // A pair within reach spans at most 2/3 of a cell on either axis.
+        // That leaves room for rounding even at the 1e12 cell limit in key().
         let mut grid = Self {
-            width,
+            width: 1.5 * reach,
             cells: Some(HashMap::new()),
         };
         for (i, agent) in agents.iter().enumerate() {
@@ -42,9 +44,8 @@ impl SpatialIndex {
         if let Some(cells) = &self.cells
             && let Some((x, y)) = self.key(point)
         {
-            // One guard cell covers inclusive distances rounded across a cell boundary.
-            for dx in -2..=2 {
-                for dy in -2..=2 {
+            for dx in -1..=1 {
+                for dy in -1..=1 {
                     if let Some(indices) = cells.get(&(x + dx, y + dy)) {
                         result.extend_from_slice(indices);
                     }
@@ -118,10 +119,13 @@ mod tests {
             [0.999999, 0.000001],
             [-0.001, -1.0],
             [-1e-17, 0.0],
+            [1.5, 0.0],
+            [1.5e12 - 2.0, -1.5e12 + 2.0],
+            [1.5e12 - 1.0, -1.5e12 + 2.0],
             [5.0, 5.0],
             [1e100, 1e100],
         ];
-        for points in [&points[..7], &points[..]] {
+        for points in [&points[..points.len() - 1], &points[..]] {
             let agents: Vec<_> = points
                 .iter()
                 .map(|p| Agent::new(*p, [1.0, 0.0]).unwrap())

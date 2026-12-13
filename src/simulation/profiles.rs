@@ -123,6 +123,17 @@ impl Simulation {
                 world.set_interaction(group.id, target, mode)?;
             }
         }
+        super::logging::core_log!(
+            Events,
+            world,
+            "world_restarted previous_world={} previous_step={} obstacles={:?} wind={:?} noise={:?} paths={:?}",
+            self.log_id,
+            self.steps,
+            world.obstacles,
+            world.wind_zones,
+            world.noise_zones,
+            world.paths
+        );
         Ok(world)
     }
 }
